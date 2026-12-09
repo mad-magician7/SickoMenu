@@ -168,7 +168,7 @@ namespace SettingsTab {
 			}*/
 
 			/*static const std::vector<const char*> DPI_SCALING_LEVEL = {"50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%", "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%", "210%", "220%", "230%", "240%", "250%", "260%", "270%", "280%", "290%", "300%"};
-			
+
 			int scaleIndex = (int(std::clamp(State.dpiScale, 0.5f, 3.0f) * 100.0f) - 50) / 5;
 			if (CustomListBoxInt("Menu Scale", &scaleIndex, DPI_SCALING_LEVEL, 100 * State.dpiScale)) {
 				State.dpiScale = (scaleIndex * 10 + 50) / 100.0f;
@@ -479,6 +479,84 @@ namespace SettingsTab {
 				}
 			}
 
+			ImGui::Dummy(ImVec2(0, 8) * State.dpiScale);
+			ImGui::Separator();
+			ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
+
+			ImGui::Text("Glitched Servers (for Auto Level Farm)", ImVec4(1.f, 1.f, 1.f, 1.f));
+			ImGui::TextDisabled("Add known glitched-code IP:Port pairs. When the current one stops");
+			ImGui::TextDisabled("being glitched, Auto Level Farm switches to the next one automatically.");
+			ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
+
+			static char glitchLabelBuf[64] = "";
+			static char glitchIpBuf[64] = "";
+			static int glitchPortVal = 22023;
+
+			ImGui::SetNextItemWidth(150 * State.dpiScale);
+			ImGui::InputText("Label##glitchsrv", glitchLabelBuf, sizeof(glitchLabelBuf));
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(150 * State.dpiScale);
+			ImGui::InputText("IP##glitchsrv", glitchIpBuf, sizeof(glitchIpBuf));
+			ImGui::SameLine();
+			ImGui::SetNextItemWidth(100 * State.dpiScale);
+			if (ImGui::InputInt("Port##glitchsrv", &glitchPortVal, 1, 100)) {
+				if (glitchPortVal < 1) glitchPortVal = 1;
+				if (glitchPortVal > 65535) glitchPortVal = 65535;
+			}
+
+			if (AnimatedButton("Add Server") && glitchIpBuf[0] != '\0') {
+				Settings::GlitchedServer entry;
+				entry.Label = glitchLabelBuf[0] != '\0'
+					? std::string(glitchLabelBuf)
+					: std::format("Server {}", State.GlitchFarmServerList.size() + 1);
+				entry.Ip = glitchIpBuf;
+				entry.Port = static_cast<uint16_t>(glitchPortVal);
+				State.GlitchFarmServerList.push_back(entry);
+
+				glitchLabelBuf[0] = '\0';
+				glitchIpBuf[0] = '\0';
+				glitchPortVal = 22023;
+				State.Save();
+			}
+
+			ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
+
+			if (State.GlitchFarmServerList.empty()) {
+				ImGui::TextDisabled("No servers added yet - falls back to the single Custom Server above.");
+			}
+			else {
+				int removeIndex = -1;
+				for (int i = 0; i < (int)State.GlitchFarmServerList.size(); i++) {
+					ImGui::PushID(i);
+					auto& srv = State.GlitchFarmServerList[i];
+
+					bool isActive = State.AutoLevelFarmActive
+						&& (i == (State.GlitchFarmServerIndex % (int)State.GlitchFarmServerList.size()));
+
+					ImGui::Text("%d.", i + 1);
+					ImGui::SameLine();
+					if (isActive)
+						ImGui::TextColored(ImVec4(0.f, 1.f, 0.f, 1.f), "%s - %s:%u (active)",
+							srv.Label.c_str(), srv.Ip.c_str(), srv.Port);
+					else
+						ImGui::Text("%s - %s:%u", srv.Label.c_str(), srv.Ip.c_str(), srv.Port);
+
+					ImGui::SameLine();
+					if (AnimatedButton("Remove")) {
+						removeIndex = i;
+					}
+
+					ImGui::PopID();
+				}
+
+				if (removeIndex >= 0) {
+					State.GlitchFarmServerList.erase(State.GlitchFarmServerList.begin() + removeIndex);
+					if (State.GlitchFarmServerIndex >= (int)State.GlitchFarmServerList.size())
+						State.GlitchFarmServerIndex = 0;
+					State.Save();
+				}
+			}
+
 			ImGui::Spacing();
 
 			if (ToggleButton("Force DTLS", &State.ForceDTLS)) {
@@ -580,6 +658,9 @@ namespace SettingsTab {
 				State.MIG_ThemeChanged = true;
 			}
 
+			SteppedSliderFloat("Dark Map", &State.DarkMapLevel, 0.f, 0.85f, 0.01f, "%.2f", ImGuiSliderFlags_NoInput);
+			if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+
 			if (State.CustomGameTheme) {
 				if (ImGui::ColorEdit3("Background Color", (float*)&State.GameBgColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview)) {
 					State.Save();
@@ -599,7 +680,7 @@ namespace SettingsTab {
 				}
 			}
 
-			ImGui::Dummy(ImVec2(4, 4)* State.dpiScale);
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
 
 			ImGui::Text("Show/Hide Next to Ping:");
 			if (ToggleButton("Show FPS", &State.ShowFps)) {
@@ -655,7 +736,7 @@ namespace SettingsTab {
 				}
 			}
 
-			ImGui::Dummy(ImVec2(4, 4)* State.dpiScale);
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
 
 			if (ImGui::CollapsingHeader("GUI")) {
 				if (ToggleButton("Light Mode", &State.LightMode)) State.Save();
@@ -700,7 +781,7 @@ namespace SettingsTab {
 				ImGui::ColorEdit4("Scientist", (float*)&State.ScientistColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(300.f * State.dpiScale);
 				ImGui::ColorEdit4("Engineer", (float*)&State.EngineerColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
-				
+
 				ImGui::ColorEdit4("Noisemaker", (float*)&State.NoisemakerColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(150.f * State.dpiScale);
 				ImGui::ColorEdit4("Tracker", (float*)&State.TrackerColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
@@ -712,13 +793,13 @@ namespace SettingsTab {
 				ImGui::ColorEdit4("Impostor", (float*)&State.ImpostorColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(300.f * State.dpiScale);
 				ImGui::ColorEdit4("Shapeshifter", (float*)&State.ShapeshifterColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
-				
+
 				ImGui::ColorEdit4("Phantom", (float*)&State.PhantomColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(150.f * State.dpiScale);
 				ImGui::ColorEdit4("Viper", (float*)&State.ViperColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(300.f * State.dpiScale);
 				ImGui::ColorEdit4("Impostor Ghost", (float*)&State.ImpostorGhostColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
-				
+
 				ImGui::ColorEdit4("Guardian Angel", (float*)&State.GuardianAngelColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(150.f * State.dpiScale);
 				ImGui::ColorEdit4("Influencer", (float*)&State.InfluencerColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
@@ -763,7 +844,7 @@ namespace SettingsTab {
 				ImGui::ColorEdit4("Dater Names", (float*)&State.DaterNamesColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(300.f * State.dpiScale);
 				ImGui::ColorEdit4("Lobby Code", (float*)&State.LobbyCodeColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
-				
+
 				ImGui::ColorEdit4("Lobby Age", (float*)&State.AgeColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
 				ImGui::SameLine(150.f * State.dpiScale);
 				ImGui::ColorEdit4("Server IP", (float*)&State.IpColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview);
@@ -810,7 +891,7 @@ namespace SettingsTab {
 			ImGui::SameLine(100 * State.dpiScale);
 			ImGui::Text("Show/Hide Replay");
 
-			ImGui::Dummy(ImVec2(4, 4)* State.dpiScale);
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
 
 			CheckKeybindEdit(HotKey(State.KeyBinds.Toggle_ChatAlwaysActive));
 			ImGui::SameLine(100 * State.dpiScale);
@@ -828,13 +909,25 @@ namespace SettingsTab {
 			ImGui::SameLine(100 * State.dpiScale);
 			ImGui::Text("Panic Mode");
 
-			ImGui::Dummy(ImVec2(4, 4)* State.dpiScale);
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
 
 			CheckKeybindEdit(HotKey(State.KeyBinds.Leave_Game));
 			ImGui::SameLine(100 * State.dpiScale);
 			ImGui::Text("Leave Game");
 
-			ImGui::Dummy(ImVec2(4, 4)* State.dpiScale);
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
+
+			CheckKeybindEdit(HotKey(State.KeyBinds.Create_Lobby));
+			ImGui::SameLine(100 * State.dpiScale);
+			ImGui::Text("Create Lobby");
+
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
+
+			CheckKeybindEdit(HotKey(State.KeyBinds.Pause_Quick_Farm));
+			ImGui::SameLine(100 * State.dpiScale);
+			ImGui::Text("Pause Quick Farm Cycles");
+
+			ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
 
 			CheckKeybindEdit(HotKey(State.KeyBinds.Toggle_Hud));
 			ImGui::SameLine(100 * State.dpiScale);

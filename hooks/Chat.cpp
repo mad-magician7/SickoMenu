@@ -373,7 +373,7 @@ static bool HandleChatCommand(PlayerControl* actor, const std::string& message) 
 				if (sourceEvt.has_value()) {
 					std::string msg = sourceEvt->playerName + " used preset \"" + shorthandPreset->Name + "\"";
 					State.liveConsoleEvents.emplace_back(std::make_unique<ModerationEvent>(sourceEvt.value(), msg));
-					
+
 					if (State.ShowConsoleEventsAsToasts &&
 						ConsoleGui::IsEventFiltered(EVENT_TYPES::EVENT_MODERATION) &&
 						ConsoleGui::IsPlayerFiltered(actor->fields.PlayerId)) {
@@ -581,22 +581,34 @@ static bool HandleChatCommand(PlayerControl* actor, const std::string& message) 
 		if (PlayerHasPermission(actor, "callmeeting") && IsInGame() && !State.InMeeting) {
 			RepairSabotage(*Game::pLocalPlayer);
 			State.rpcQueue.push(new RpcReportBody({}));
+			auto sourceEvt = GetEventPlayerControl(actor);
+			if (sourceEvt.has_value())
+				State.liveConsoleEvents.emplace_back(std::make_unique<ModerationEvent>(sourceEvt.value(), sourceEvt->playerName + " called a meeting"));
 		}
 	}
 	else if (cmd == "/endmeeting") {
 		if (PlayerHasPermission(actor, "endmeeting") && State.InMeeting) {
 			State.rpcQueue.push(new RpcEndMeeting());
 			State.InMeeting = false;
+			auto sourceEvt = GetEventPlayerControl(actor);
+			if (sourceEvt.has_value())
+				State.liveConsoleEvents.emplace_back(std::make_unique<ModerationEvent>(sourceEvt.value(), sourceEvt->playerName + " ended the meeting"));
 		}
 	}
 	else if (cmd == "/start") {
 		if (PlayerHasPermission(actor, "start") && IsInLobby()) {
 			InnerNetClient_SendStartGame((InnerNetClient*)(*Game::pAmongUsClient), NULL);
+			auto sourceEvt = GetEventPlayerControl(actor);
+			if (sourceEvt.has_value())
+				State.liveConsoleEvents.emplace_back(std::make_unique<ModerationEvent>(sourceEvt.value(), sourceEvt->playerName + " started the game"));
 		}
 	}
 	else if (cmd == "/end") {
 		if (PlayerHasPermission(actor, "end") && IsInGame()) {
 			State.rpcQueue.push(new RpcEndGame(GameOverReason__Enum(0)));
+			auto sourceEvt = GetEventPlayerControl(actor);
+			if (sourceEvt.has_value())
+				State.liveConsoleEvents.emplace_back(std::make_unique<ModerationEvent>(sourceEvt.value(), sourceEvt->playerName + " force-ended the game"));
 		}
 	}
 
@@ -613,13 +625,13 @@ void dChatController_AddChat(ChatController* __this, PlayerControl* sourcePlayer
 		auto local = GetPlayerData(*Game::pLocalPlayer);
 		std::string message = convert_from_string(chatText);
 		std::string newChatText = message;
-		if (IsHost() && sourcePlayer != *Game::pLocalPlayer) {
+		if (sourcePlayer != *Game::pLocalPlayer) {
 			HandleChatCommand(sourcePlayer, message);
 		}
 		if (State.BetterChatNotifications && __this->fields.state == ChatControllerState__Enum::Closed &&
 			(State.ReadGhostMessages || local->fields.IsDead || !player->fields.IsDead) &&
 			player == ((!State.SafeMode && State.playerToChatAs.has_value()) ?
-			State.playerToChatAs.validate().get_PlayerData() : local)) {
+				State.playerToChatAs.validate().get_PlayerData() : local)) {
 			auto chatNotif = Game::HudManager.GetInstance()->fields.Chat->fields.chatNotification;
 			ShowChatNotification(chatNotif, sourcePlayer, chatText);
 		}
@@ -925,7 +937,7 @@ void dChatController_Update(ChatController* __this, MethodInfo* method) {
 	if (!(IsHost() || !State.SafeMode)) State.ChatSpamMode = 0;
 
 	if (IsChatValid(State.chatMessage) && (!State.SafeMode || State.CurrentChatMode != QuickChatModes__Enum::QuickChatOnly)) {
-		if (!State.PanicMode && State.SafeMode && State.ChatSpam && (State.ChatSpamMode == 0 || State.ChatSpamMode == 2) && (IsInGame() || IsInLobby()) && __this->fields.timeSinceLastMessage >= 3.5f) {
+		if (!State.PanicMode && State.SafeMode && State.ChatSpam && !State.ChatSpamUsePreset && (State.ChatSpamMode == 0 || State.ChatSpamMode == 2) && (IsInGame() || IsInLobby()) && __this->fields.timeSinceLastMessage >= State.ChatSpamDelay) {
 			PlayerControl_RpcSendChat(*Game::pLocalPlayer, convert_to_string(State.chatMessage), NULL);
 			//remove rpc queue stuff cuz of delay and anticheat kick
 			State.MessageSent = true;
@@ -1202,7 +1214,7 @@ void dChatController_SendFreeChat(ChatController* __this, MethodInfo* method) {
 			return; //we don't want the chat to know we're using "aum"
 		}
 
-		if (IsHost() && chatText[0] == '/') {
+		if (chatText[0] == '/') {
 			if (HandleChatCommand(*Game::pLocalPlayer, chatText)) return;
 		}
 

@@ -127,6 +127,7 @@ void Settings::Load() {
 
         // JSON_TRYGET("NoAbilityCD", this->NoAbilityCD);
         JSON_TRYGET("DarkMode", this->DarkMode);
+        JSON_TRYGET("DarkMapLevel", this->DarkMapLevel);
         JSON_TRYGET("CustomGameTheme", this->CustomGameTheme);
         JSON_TRYGET("GameTextColor_R", this->GameTextColor.x);
         JSON_TRYGET("GameTextColor_G", this->GameTextColor.y);
@@ -257,7 +258,6 @@ void Settings::Load() {
         JSON_TRYGET("DisableMeetings", this->DisableMeetings);
         JSON_TRYGET("DisableSabotages", this->DisableSabotages);
         JSON_TRYGET("DisableAllVotekicks", this->DisableAllVotekicks);
-        JSON_TRYGET("AutoRejoinOnKick", this->AutoRejoinOnKick);
         JSON_TRYGET("DisableRoleManager", this->DisableRoleManager);
 
         JSON_TRYGET("ShowRadar", this->ShowRadar);
@@ -370,6 +370,32 @@ void Settings::Load() {
         JSON_TRYGET("NameColor2_A", this->NameColor2.w);
         JSON_TRYGET("AutoStartGame", this->AutoStartGame);
         JSON_TRYGET("AutoStartTimer", this->AutoStartTimer);
+        JSON_TRYGET("AutoEndGame", this->AutoEndGame);
+        JSON_TRYGET("AutoEndTimer", this->AutoEndTimer);
+        this->AutoStartTimer = (std::max)(0.5f, this->AutoStartTimer);
+        this->AutoEndTimer = (std::max)(0.5f, this->AutoEndTimer);
+        JSON_TRYGET("ShieldsMaxImpostors", this->ShieldsMaxImpostors);
+        JSON_TRYGET("ShieldsProtectDelayMs", this->ShieldsProtectDelayMs);
+        JSON_TRYGET("ShieldsRejoinAfterDrain", this->ShieldsRejoinAfterDrain);
+        JSON_TRYGET("ShieldsLobbySettle", this->ShieldsLobbySettle);
+        JSON_TRYGET("ShieldsRoundGap", this->ShieldsRoundGap);
+        JSON_TRYGET("ShieldsAnnounce", this->ShieldsAnnounce);
+        JSON_TRYGET("ShieldsFreezeFarmers", this->ShieldsFreezeFarmers);
+        JSON_TRYGET("ShieldsDrainMode", this->ShieldsDrainMode);
+        JSON_TRYGET("ShieldsDrainTimer", this->ShieldsDrainTimer);
+        JSON_TRYGET("ShieldsEjectMode", this->ShieldsEjectMode);
+        JSON_TRYGET("ShieldsOverruleDelay", this->ShieldsOverruleDelay);
+        JSON_TRYGET("ShieldsLobbyCapacity", this->ShieldsLobbyCapacity);
+        this->ShieldsMaxImpostors = std::clamp(this->ShieldsMaxImpostors, 1, 4);
+        this->ShieldsProtectDelayMs = std::clamp(this->ShieldsProtectDelayMs, 10, 1000);
+        this->ShieldsRejoinAfterDrain = std::clamp(this->ShieldsRejoinAfterDrain, 0, 300);
+        this->ShieldsLobbySettle = std::clamp(this->ShieldsLobbySettle, 0.f, 30.f);
+        this->ShieldsRoundGap = std::clamp(this->ShieldsRoundGap, 5, 300);
+        this->ShieldsDrainMode = std::clamp(this->ShieldsDrainMode, 0, 1);
+        this->ShieldsDrainTimer = std::clamp(this->ShieldsDrainTimer, 30.f, 600.f);
+        this->ShieldsEjectMode = std::clamp(this->ShieldsEjectMode, 0, 1);
+        this->ShieldsOverruleDelay = std::clamp(this->ShieldsOverruleDelay, 0.f, 15.f);
+        this->ShieldsLobbyCapacity = std::clamp(this->ShieldsLobbyCapacity, 4, 15);
         JSON_TRYGET("AutoOpenDoors", this->AutoOpenDoors);
         JSON_TRYGET("MoveInVentAndShapeshift", this->MoveInVentAndShapeshift);
         JSON_TRYGET("AlwaysMove", this->AlwaysMove);
@@ -396,6 +422,8 @@ void Settings::Load() {
         JSON_TRYGET("ReportOnMurder", this->ReportOnMurder);
         JSON_TRYGET("PreventSelfReport", this->PreventSelfReport);
         JSON_TRYGET("AutoRejoin", this->AutoRejoin);
+        JSON_TRYGET("AutoKickHostActive", this->AutoKickHostActive);
+        JSON_TRYGET("ShowVotekickNotifications", this->ShowVotekickNotifications);
         JSON_TRYGET("DisableShushAnimation", this->DisableShushAnimation);
         JSON_TRYGET("OldStylePingText", this->OldStylePingText);
         JSON_TRYGET("NoSeekerAnim", this->NoSeekerAnim);
@@ -567,7 +595,7 @@ void Settings::Load() {
         JSON_TRYGET("AutoHostRole", this->AutoHostRole);
         JSON_TRYGET("HostRoleToSet", this->HostRoleToSet);
 
-		JSON_TRYGET("AllowPreferredColor", this->AllowPreferredColor);
+        JSON_TRYGET("AllowPreferredColor", this->AllowPreferredColor);
 
         JSON_TRYGET("WhitelistFriendCodes", this->WhitelistFriendCodes);
         JSON_TRYGET("BlacklistFriendCodes", this->BlacklistFriendCodes);
@@ -715,6 +743,17 @@ void Settings::Load() {
             }
         }
 
+        if (j.contains("GlitchFarmServerList") && j["GlitchFarmServerList"].is_array()) {
+            this->GlitchFarmServerList.clear();
+            for (auto& item : j["GlitchFarmServerList"]) {
+                Settings::GlitchedServer s;
+                if (item.contains("Label")) s.Label = item["Label"].get<std::string>();
+                if (item.contains("Ip"))    s.Ip = item["Ip"].get<std::string>();
+                if (item.contains("Port"))  s.Port = item["Port"].get<uint16_t>();
+                this->GlitchFarmServerList.push_back(s);
+            }
+        }
+
         if (j.contains("PlayerHistory") && j["PlayerHistory"].is_array()) {
             this->PlayerHistory.clear();
             for (auto& item : j["PlayerHistory"]) {
@@ -831,7 +870,7 @@ void Settings::Save() {
                 { "StealedPUID", this->StealedPUID },
                 { "SpoofPlatform", this->SpoofPlatform },
                 { "FakePlatform", this->FakePlatform },
-			    { "SpoofPsnId", this->SpoofPsnId },
+                { "SpoofPsnId", this->SpoofPsnId },
                 { "FakePsnId", this->FakePsnId },
                 { "SpoofXboxId", this->SpoofXboxId },
                 { "FakeXboxId", this->FakeXboxId },
@@ -860,6 +899,7 @@ void Settings::Save() {
 
                 // { "NoAbilityCD", this->NoAbilityCD },
                 { "DarkMode", this->DarkMode },
+                { "DarkMapLevel", this->DarkMapLevel },
                 { "CustomGameTheme", this->CustomGameTheme },
                 { "GameTextColor_R", this->GameTextColor.x },
                 { "GameTextColor_G", this->GameTextColor.y },
@@ -917,7 +957,6 @@ void Settings::Save() {
                 { "DisableMeetings", this->DisableMeetings },
                 { "DisableSabotages", this->DisableSabotages },
                 { "DisableAllVotekicks", this->DisableAllVotekicks },
-                { "AutoRejoinOnKick", this->AutoRejoinOnKick },
                 { "DisableRoleManager", this->DisableRoleManager },
 
                 { "ShowRadar", this->ShowRadar },
@@ -1101,6 +1140,20 @@ void Settings::Save() {
                 { "NameColor2_A", this->NameColor2.w },
                 { "AutoStartGame", this->AutoStartGame },
                 { "AutoStartTimer", this->AutoStartTimer },
+                { "AutoEndGame", this->AutoEndGame },
+                { "AutoEndTimer", this->AutoEndTimer },
+                { "ShieldsMaxImpostors", this->ShieldsMaxImpostors },
+                { "ShieldsProtectDelayMs", this->ShieldsProtectDelayMs },
+                { "ShieldsRejoinAfterDrain", this->ShieldsRejoinAfterDrain },
+                { "ShieldsLobbySettle", this->ShieldsLobbySettle },
+                { "ShieldsRoundGap", this->ShieldsRoundGap },
+                { "ShieldsAnnounce", this->ShieldsAnnounce },
+                { "ShieldsFreezeFarmers", this->ShieldsFreezeFarmers },
+                { "ShieldsDrainMode", this->ShieldsDrainMode },
+                { "ShieldsDrainTimer", this->ShieldsDrainTimer },
+                { "ShieldsEjectMode", this->ShieldsEjectMode },
+                { "ShieldsOverruleDelay", this->ShieldsOverruleDelay },
+                { "ShieldsLobbyCapacity", this->ShieldsLobbyCapacity },
                 { "AutoOpenDoors", this->AutoOpenDoors },
                 { "MoveInVentAndShapeshift", this->MoveInVentAndShapeshift },
                 { "AlwaysMove", this->AlwaysMove },
@@ -1127,6 +1180,8 @@ void Settings::Save() {
                 { "ReportOnMurder", this->ReportOnMurder },
                 { "PreventSelfReport", this->PreventSelfReport },
                 { "AutoRejoin", this->AutoRejoin },
+                { "AutoKickHostActive", this->AutoKickHostActive },
+                { "ShowVotekickNotifications", this->ShowVotekickNotifications },
                 { "DisableShushAnimation", this->DisableShushAnimation },
                 { "OldStylePingText", this->OldStylePingText },
                 { "NoSeekerAnim", this->NoSeekerAnim },
@@ -1276,7 +1331,7 @@ void Settings::Save() {
                 { "AutoHostRole", this->AutoHostRole },
                 { "HostRoleToSet", this->HostRoleToSet },
 
-				{ "AllowPreferredColor", this->AllowPreferredColor},
+                { "AllowPreferredColor", this->AllowPreferredColor},
 
                 { "WhitelistFriendCodes", this->WhitelistFriendCodes },
                 { "BlacklistFriendCodes", this->BlacklistFriendCodes },
@@ -1410,11 +1465,23 @@ void Settings::Save() {
                 }() },
 
                 { "LobbyHistory", [&]() {
+nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+for (const auto& l : this->LobbyHistory) {
+    arr.push_back({
+        { "Code",     l.Code },
+        { "HostName", l.HostName }
+    });
+}
+return arr;
+}() },
+
+                { "GlitchFarmServerList", [&]() {
             nlohmann::ordered_json arr = nlohmann::ordered_json::array();
-            for (const auto& l : this->LobbyHistory) {
+            for (const auto& s : this->GlitchFarmServerList) {
                 arr.push_back({
-                    { "Code",     l.Code },
-                    { "HostName", l.HostName }
+                    { "Label", s.Label },
+                    { "Ip",    s.Ip },
+                    { "Port",  s.Port }
                 });
             }
             return arr;

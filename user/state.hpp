@@ -149,8 +149,26 @@ public:
     int GameModeDuration = 240;
     float GameModeDurationTimer = 0.f;
     bool GameModeDurationOver = false;
+    // Shields game mode (Game Mode list in the host tab). `Shields` mirrors GameMode == 2 the same way TaskSpeedrun mirrors GameMode == 1.
+    bool Shields = false;
+    bool ShieldsRunning = false;           // runtime only: "Start Automation". Off = the mode's rules apply but nothing is automated
+    bool ShieldsPaused = false;            // runtime only: pauses a running automation
+    int ShieldsMaxImpostors = 3;           // most impostors per farm round (one protect slot per impostor, never more than 4; 3 was the old limit because the anticheat could disconnect the host above it)
+    int ShieldsProtectDelayMs = 70;        // time between two shield refreshes (written to the Give Kill Immunity delay when the shields start)
+    int ShieldsRejoinAfterDrain = 30;      // seconds a drained player is told to wait before rejoining (the next farm round waits for it too)
+    float ShieldsLobbySettle = 2.f;        // seconds the lobby has to stay unchanged before a round starts
+    int ShieldsRoundGap = 30;              // least seconds between two rounds after a farm round (5s of that until the XP list goes out)
+    bool ShieldsAnnounce = true;           // send the drained / patched messages in the lobby chat
+    bool ShieldsFreezeFarmers = false;     // farm rounds: the impostors and the players they farm on are teleported to a vent and frozen (per client speed 0, like Hydra's Freeze Player)
+    int ShieldsLobbyCapacity = 15;         // max players while the lobby waits (4-15); the lobby switches to 15 when a game is started and back when it is over
+    int ShieldsEjectMode = 1;              // how the impostor is voted out in a meeting drain round: 0 = the host overrules the meeting (Judge), 1 = everybody votes for him
+    float ShieldsOverruleDelay = 0.3f;     // seconds after the meeting screen is up before the overrule / the votes are sent
+    int ShieldsDrainMode = 0;              // how a drain round ends: 0 = with a meeting (the host is the impostor, calls it and votes himself out), 1 = with the 30 second timer
+    float ShieldsDrainTimer = 30.f;        // seconds for a timed XP-drain round (30s minimum for XP credit)
     bool NoGameEnd = false;
     bool ChatSpam = false;
+    float ChatSpamDelay = 3.5f;
+    bool ChatSpamUsePreset = false;
     bool CrashChatSpam = false;
     bool ChatSpamEveryone = false;
     int ChatSpamMode = 0;
@@ -165,9 +183,33 @@ public:
     bool VotekickRejoinPending = false;
     float VotekickRejoinDelay = 0.f;
     std::string VotekickRejoinLobbyCode = "";
+    bool AutoVotekickActive = false;
+    std::string AutoVotekickTargetFC = "";
+    bool AutoVotekickWaitingForRejoin = false;
+    int AutoVotekickRoundsLeft = 0;
+    bool AutoVotekickPendingScan = false;
+    float AutoVotekickScanTimeout = 0.f;
+    bool AutoKickHostActive = false;
+    bool VotekickEveryoneActive = false;      // one-shot: kick everyone currently in lobby, once each
+    bool AutoVotekickEveryoneActive = false;  // repeats forever: keep kicking whoever's left, rejoin, repeat
+    int VotekickCycleCounter = 0;
+    bool ForceHostResetTarget = false;
+    bool ShowVotekickNotifications = false;
     std::string AutoJoinLobbyCode = "";
     bool JoinLobby = false;
+    bool CreateLobby = false;
+    int CreateLobbyFilterTag = 3; // 0=None, 1=Beginner, 2=Intermediate, 3=Expert
     std::string JoinLobbyCode = "";
+
+    // Known glitched-lobby server candidates for AutoLevelFarm to cycle through
+    struct GlitchedServer {
+        std::string Label;
+        std::string Ip;
+        uint16_t Port = 22023;
+    };
+    std::vector<GlitchedServer> GlitchFarmServerList;
+    int GlitchFarmServerIndex = 0;
+    int GlitchFarmFailStreak = 0; // consecutive failed attempts on the current server
     std::unordered_map<std::string, std::string> LobbyHostCache;
     int LobbyHistoryLimit = 20;
     static const int LobbyHistoryMaxStored = 50;
@@ -330,6 +372,7 @@ public:
     bool ServerSideCustomName = false;
     bool NoAbilityCD = false;
     bool DarkMode = false;
+    float DarkMapLevel = 0.f; // 0 = normal map, 0.85 = darkest: multiplies the colour of every map sprite by (1 - level)
     bool SeeVanishedPlayers = false;
     bool CycleInMeeting = true;
     bool CycleBetweenPlayers = false;
@@ -584,6 +627,8 @@ public:
 
     bool DisableHud = false;
     bool GodMode = false;
+    std::vector<uint8_t> KeepProtectedPlayers = {};
+    int KeepProtectDelayMs = 40;
 
     bool ActiveAttach = false;
     bool ActiveShapeshift = false;
@@ -773,12 +818,14 @@ public:
     Game::PlayerId VoteOffPlayerId = Game::HasNotVoted;
     bool LevelFarm = false;
     bool AutoStartGame = false;
+    bool AutoEndGame = false;
     bool AutoKickSlackers = false;
     bool AutoKickSlackersIgnoreWhitelist = true;
     int AutoKickSlackersThreshold = 50;
     int AutoKickSlackersGrace = 60;
 
-    int AutoStartTimer = 60;
+    float AutoStartTimer = 60.f;
+    float AutoEndTimer = 30.f;
     bool AutoStartGamePlayers = false;
     int AutoStartPlayerCount = 15;
     bool AutoOpenDoors = false;
@@ -790,14 +837,34 @@ public:
 
     bool murderLoop = false;
     bool suicideLoop = false;
+    enum class LevelFarmAutoPhase {
+        Idle, CreatingLobby, WaitingLobbyReady, StartingFarmGame, WaitingFarmGameStart, WaitingBeforeFarm, StartingFarm, Farming,
+        EndingFarmSequence,
+        WaitingEndGameScreen, PressingPlayAgain, WaitingLobbyAfterPlayAgain,
+        QuickStarting, WaitingGameStart, QuickEnding,
+        LeavingForNextRound
+    };
+    enum class FarmEndPhase { None, SetRealRole, SetFakeRole, EndGame };
+    FarmEndPhase CurrentFarmEndPhase = FarmEndPhase::None;
+    float FarmEndPhaseTimer = 0.f;
+    bool AutoLevelFarmActive = false;
+    LevelFarmAutoPhase AutoLevelFarmPhase = LevelFarmAutoPhase::Idle;
+    int AutoLevelFarmQuickCyclesDone = 0;
+    int AutoLevelFarmQuickCyclesTarget = 100;
+    float AutoLevelFarmPhaseTimer = 0.f;
+    int AutoLevelFarmRoundsCompleted = 0;
+    bool AutoLevelFarmQuickPaused = false;
+    bool FarmEndIsQuickCycle = false; // true = fast (~0.8s) ending, false = real farm ending (~2s, needs the delay for XP)
     bool farmLoop = false;
     int murderCount = 0;
+    int kickHostCount = 0;
+    int kickHostDelay = 0;
     int murderDelay = 0;
     int suicideCount = 0;
     int suicideDelay = 0;
     int farmCount = 0;
     int farmDelay = 0;
-
+    float AutoLevelFarmStartDelay = 0.f; // seconds to wait in-game before farming starts - tweak this to test timing theories
     Settings()
     {
         Replay::Reset();
@@ -837,17 +904,17 @@ public:
     int SMAC_LowLevel = 0;
     std::vector<uint8_t> SMAC_AttemptBanLobby = {};
     bool SMAC_CheckBadWords = true;
-    std::vector<std::pair<std::string, bool>> SMAC_BadWords = {}; 
+    std::vector<std::pair<std::string, bool>> SMAC_BadWords = {};
     bool SMAC_CheckFriendcode = true;
     bool SMAC_CheckPlatformSpoof = true;
     bool SMAC_CheckStartWords = false;
     int SMAC_StartWordsThreshold = 1;
-    std::vector<std::pair<std::string, bool>> SMAC_StartWords = {}; 
+    std::vector<std::pair<std::string, bool>> SMAC_StartWords = {};
     std::map<uint8_t, int> SMAC_StartWordsCount;
 
     struct ChatPreset {
         std::string Name = "Preset";
-        std::vector<std::string> Messages = { "" }; 
+        std::vector<std::string> Messages = { "" };
     };
     std::vector<ChatPreset> ChatPresets = {};
     int SelectedChatPreset = 0;

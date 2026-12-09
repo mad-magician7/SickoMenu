@@ -50,6 +50,7 @@ void dPlayerControl_CmdCheckRevertShapeshift(PlayerControl* __this, bool animate
 void dPlayerControl_ProtectPlayer(PlayerControl* __this, PlayerControl* target, int32_t colorId, MethodInfo* method);
 void dRenderer_set_enabled(Renderer* __this, bool value, MethodInfo* method);
 void dSceneManager_Internal_ActiveSceneChanged(Scene previousActiveScene, Scene newActiveScene, MethodInfo* method);
+void dSceneManager_LoadScene(String* sceneName, MethodInfo* method);
 void dShipStatus_OnEnable(ShipStatus* __this, MethodInfo* method);
 void dShipStatus_RpcUpdateSystem(ShipStatus* __this, SystemTypes__Enum systemType, int32_t amount, MethodInfo* method);
 void dShipStatus_RpcCloseDoorsOfType(ShipStatus* __this, SystemTypes__Enum type, MethodInfo* method);
@@ -161,6 +162,7 @@ void dMapCountOverlay_OnEnable(MapCountOverlay* __this, MethodInfo* method);
 void dMapCountOverlay_OnDisable(MapCountOverlay* __this, MethodInfo* method);
 void dBanMenu_Select(BanMenu* __this, int32_t clientId, MethodInfo* method);
 void* dIntroCutscene_ShowTeam(IntroCutscene* __this, List_1_PlayerControl_* teamToShow, float duration, MethodInfo* method);
+void* dIntroCutscene_ShowRole(IntroCutscene* __this, MethodInfo* method);
 int32_t dLogicOptionsHnS_GetCrewmateLeadTime(LogicOptionsHnS* __this, MethodInfo* method);
 void dGameContainer_SetupGameInfo(GameContainer* __this, MethodInfo* method);
 void dChatNotification_SetUp(ChatNotification* __this, PlayerControl* sender, String* text, MethodInfo* method);
@@ -223,6 +225,7 @@ void dNetworkedPlayerInfo_UpdateNamePlate(NetworkedPlayerInfo* __this, String* n
 void dGameStartManager_ResetStartState(GameStartManager* __this, MethodInfo* method);
 void dCustomNetworkTransform_HandleRpc(CustomNetworkTransform* __this, uint8_t callId, MessageReader* reader, MethodInfo* method);
 void dPlayerControl_CmdCheckUseZipline(PlayerControl* __this, PlayerControl* target, ZiplineBehaviour* ziplineBehaviour, bool fromTop, MethodInfo* method);
+void dInnerNetClient_HandleMessage(InnerNetClient* __this, MessageReader* reader, SendOption__Enum sendOption, MethodInfo* method);
 void dSpiritGuideRole_FixedUpdate(SpiritGuideRole* __this, MethodInfo* method);
 void* dAmongUsClient_CoStartGame(AmongUsClient* __this, MethodInfo* method);
 void dPlayerControl_RawSetOutfit(PlayerControl* __this, NetworkedPlayerInfo_PlayerOutfit* newOutfit, PlayerOutfitType__Enum type, MethodInfo* method);
@@ -244,6 +247,10 @@ void dPlayerPhysics_RpcBootFromVent(PlayerPhysics* __this, int32_t ventId, Metho
 void* dInnerNetClient_HandleGameDataInner(InnerNetClient* __this, MessageReader* reader, int32_t msgNum, MethodInfo* method);
 bool dInnerNetObjectCollection_TryAddNetObject(InnerNetObjectCollection* __this, InnerNetObject* obj, MethodInfo* method);
 bool dPlayerControl_get_IsKillTimerEnabled(PlayerControl* __this, MethodInfo* method);
+
+// defined in InnerNetClient.cpp (Auto Level Farm / fast drain)
+bool FastDrainRejoining();   // true while a fast cycle is rejoining the lobby (lobby scene objects are being rebuilt)
+int FarmEstimatedLevel();    // level the farm expects the lobby to show right now, -1 = no estimate
 
 // defined in LobbyBehaviour.cpp
 void ApplyHostPreset(const Settings::HostPreset& p);

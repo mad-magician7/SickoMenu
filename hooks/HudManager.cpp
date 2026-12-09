@@ -345,6 +345,7 @@ void dVersionShower_Start(VersionShower* __this, MethodInfo* method) {
 
 void dPingTracker_Update(PingTracker* __this, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dPingTracker_Update executed", false);
+    if (FastDrainRejoining()) { app::PingTracker_Update(__this, method); return; } // HUD is being rebuilt by the fast-drain rejoin
     __this->fields.gamePos.x = 0.f, __this->fields.lobbyPos.x = 0.f; // Make the PingTracker actually look centered
     bool isFreeplay = ((InnerNetClient*)(*Game::pAmongUsClient))->fields.NetworkMode == NetworkModes__Enum::FreePlay;
     app::PingTracker_Update(__this, method);
@@ -456,7 +457,7 @@ void dPingTracker_Update(PingTracker* __this, MethodInfo* method) {
             std::string pingText = (isFreeplay && !State.OldStylePingText ? "<size=150%><#0000>0</color></size>\n" : "") +
                 std::format("{}{}{}{}{}{}{}{}{}{}{}{}</color></size>", State.DarkMode ? "<#666>" : "<#fff>",
                     State.HideWatermark ? "" : watermarkText, ping, fpsText, timeText, hostText, voteKicksText, autoKill, noClip, freeCam, spectating, overflowText);
-            app::TMP_Text_set_alignment((app::TMP_Text*)__this->fields.text, State.OldStylePingText ? 
+            app::TMP_Text_set_alignment((app::TMP_Text*)__this->fields.text, State.OldStylePingText ?
                 app::TextAlignmentOptions__Enum::TopRight : app::TextAlignmentOptions__Enum::Top, nullptr);
             app::TMP_Text_set_text((app::TMP_Text*)__this->fields.text, convert_to_string(pingText), nullptr);
         }
@@ -519,7 +520,20 @@ void dMapCountOverlay_OnDisable(MapCountOverlay* __this, MethodInfo* method) {
 
 void* dIntroCutscene_ShowTeam(IntroCutscene* __this, List_1_PlayerControl_* teamToShow, float duration, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dIntroCutscene_ShowTeam executed", false);
+    if (!State.PanicMode && State.AutoLevelFarmActive) {
+        LOG_DEBUG("AutoLevelFarm: skipping the team reveal");
+        return NULL; // CoBegin yields this; a null yield just waits one frame
+    }
     return IntroCutscene_ShowTeam(__this, teamToShow, duration, method);
+}
+
+void* dIntroCutscene_ShowRole(IntroCutscene* __this, MethodInfo* method) {
+    if (State.ShowHookLogs) Log.HookDebug("Hook dIntroCutscene_ShowRole executed", false);
+    if (!State.PanicMode && State.AutoLevelFarmActive) {
+        LOG_DEBUG("AutoLevelFarm: skipping the role screen");
+        return NULL;
+    }
+    return IntroCutscene_ShowRole(__this, method);
 }
 
 void dEndGameManager_ShowButtons(EndGameManager* __this, MethodInfo* method) {

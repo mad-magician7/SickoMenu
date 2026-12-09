@@ -1,6 +1,7 @@
 #include "pch-il2cpp.h"
 #include "_hooks.h"
 #include "state.hpp"
+#include "shields.h"
 
 //std::unordered_set<std::string> glitchEndings = { "IJPG", "YTHG", "WYWG", "KHQG", "FUGG", "UFLG", "KJQG", "ZQCG", "GEWG", "NPPG", "SZAF", "PATG", "PJDG", "TPYG", "JTFG", "VDXG", "DHSG", "TQQG", "ALGG", "UMPG", "GFXG", "RGGG", "HQXG", "LDQG", "ZLHG", "WMPG", "TAGG", "FBGG", "EJYG", "AOTG", "LCAF", "DORG", "ZCQG" };
 
@@ -85,7 +86,7 @@ void dGameStartManager_Update(GameStartManager* __this, MethodInfo* method) {
     try {
         State.LobbyTimer -= Time_get_deltaTime(NULL);
         std::string LobbyCode = convert_from_string(InnerNet_GameCode_IntToGameName((*Game::pAmongUsClient)->fields._.GameId, NULL));
-        
+
         std::string lobbyTimeDisplay = "";
         int LobbyTime = (int)State.LobbyTimer;
         if (LobbyTime >= 0 && LobbyCode != "LWQQQQ" && LobbyCode != "QQQQQQ") {
@@ -171,6 +172,7 @@ void dGameStartManager_Update(GameStartManager* __this, MethodInfo* method) {
         __this->fields.LastPlayerCount--;
     }
     GameStartManager_Update(__this, method);
+    Shields::LobbyTick(__this); // allow Shields automation to start the next round from the lobby update
     if (__this->fields.LastPlayerCount < 1)
         TMP_Text_set_text((TMP_Text*)__this->fields.PlayerCounter, convert_to_string("<#0f0>4/15</color>"), NULL); // this is the fallback used by the game
     else

@@ -154,7 +154,14 @@ LRESULT __stdcall dWndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPa
         if (KeyBinds::IsKeyPressed(State.KeyBinds.Complete_Tasks) && IsInGame()) CompleteAllTasks();
         if (KeyBinds::IsKeyPressed(State.KeyBinds.Leave_Game) && (IsInGame() || IsInLobby()))
             app::AmongUsClient_ExitGame((*Game::pAmongUsClient), DisconnectReasons__Enum::ExitGame, NULL);
-        if (KeyBinds::IsKeyPressed(State.KeyBinds.Cancel_Start) && IsInLobby() && IsHost()) State.CancelingStartGame = true;
+        if (KeyBinds::IsKeyPressed(State.KeyBinds.Create_Lobby) && !State.PanicMode)
+            State.CreateLobby = true;
+        if (KeyBinds::IsKeyPressed(State.KeyBinds.Pause_Quick_Farm) && !State.PanicMode)
+            State.AutoLevelFarmQuickPaused = !State.AutoLevelFarmQuickPaused;
+
+        if (KeyBinds::IsKeyDown(0x10) && KeyBinds::IsKeyDown(0x4C) && KeyBinds::IsKeyPressed(0x0D) && IsHost() && (IsInGame() || IsInLobby()) && !State.PanicMode) { // Shift+L+Enter: force end, impostor disconnected
+            app::GameManager_RpcEndGame(GameManager__TypeInfo->static_fields->_Instance_k__BackingField, GameOverReason__Enum::ImpostorDisconnect, false, NULL);
+        }
     }
     if (KeyBinds::IsKeyPressed(State.KeyBinds.Toggle_Sicko)) {
         State.PanicMode = !State.PanicMode;
@@ -228,8 +235,8 @@ bool ImGuiInitialization(IDXGISwapChain* pSwapChain) {
         maps.push_back({ D3D11Image(Resource(IDB_PNG4), pDevice), 162.F, 107.F, 6.F });
         maps.push_back({ D3D11Image(Resource(IDB_PNG15), pDevice), 237.F, 140.F, 8.5F });
 
-        icons.insert({ ICON_TYPES::VENT_IN, { D3D11Image(Resource(IDB_PNG5), pDevice), 0.02f }});
-        icons.insert({ ICON_TYPES::VENT_OUT, { D3D11Image(Resource(IDB_PNG6), pDevice), 0.02f }});
+        icons.insert({ ICON_TYPES::VENT_IN, { D3D11Image(Resource(IDB_PNG5), pDevice), 0.02f } });
+        icons.insert({ ICON_TYPES::VENT_OUT, { D3D11Image(Resource(IDB_PNG6), pDevice), 0.02f } });
         icons.insert({ ICON_TYPES::KILL, { D3D11Image(Resource(IDB_PNG7), pDevice), 0.02f } });
         icons.insert({ ICON_TYPES::REPORT, { D3D11Image(Resource(IDB_PNG8), pDevice), 0.02f } });
         icons.insert({ ICON_TYPES::TASK, { D3D11Image(Resource(IDB_PNG9), pDevice), 0.02f } });
@@ -247,7 +254,7 @@ bool ImGuiInitialization(IDXGISwapChain* pSwapChain) {
             NULL);                                // unnamed semaphore);
         return true;
     }
-    
+
     return false;
 }
 
@@ -295,7 +302,7 @@ HRESULT __stdcall dPresent(IDXGISwapChain* __this, UINT SyncInterval, UINT Flags
         {
             pDevice->GetImmediateContext(&pContext);
         }
-    });
+        });
     if (!State.ImGuiInitialized) {
         if (ImGuiInitialization(__this)) {
             ImVec2 size = DirectX::GetWindowSize();
@@ -304,7 +311,8 @@ HRESULT __stdcall dPresent(IDXGISwapChain* __this, UINT SyncInterval, UINT Flags
             STREAM_DEBUG("Fullscreen: " << Screen_get_fullScreen(nullptr));
             STREAM_DEBUG("Unity Window Resolution: " << +Screen_get_width(nullptr) << "x" << +Screen_get_height(nullptr));
             STREAM_DEBUG("DirectX Window Size: " << +size.x << "x" << +size.y);
-        } else {
+        }
+        else {
             ReleaseSemaphore(DirectX::hRenderSemaphore, 1, NULL);
             return oPresent(__this, SyncInterval, Flags);
         }
@@ -376,32 +384,32 @@ HRESULT __stdcall dPresent(IDXGISwapChain* __this, UINT SyncInterval, UINT Flags
 
     if (CanDrawEsp()) {
         ImGuiRenderer::Submit([&]()
-        {
-            //Push ImGui flags
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f * State.dpiScale);
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, { 0.0f, 0.0f, 0.0f, 0.0f });
+            {
+                //Push ImGui flags
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.f * State.dpiScale);
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, { 0.0f, 0.0f, 0.0f, 0.0f });
 
-            //Setup BackBuffer
-            ImGui::Begin("BackBuffer", reinterpret_cast<bool*>(true),
+                //Setup BackBuffer
+                ImGui::Begin("BackBuffer", reinterpret_cast<bool*>(true),
                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoScrollbar);
 
-            s_Cache.Winsize = DirectX::GetWindowSize();
-            s_Cache.Window = ImGui::GetCurrentWindow();
+                s_Cache.Winsize = DirectX::GetWindowSize();
+                s_Cache.Window = ImGui::GetCurrentWindow();
 
-            //Set window properties
-            float xOffset = (DirectX::GetWindowSize(true).x - DirectX::GetWindowSize(false).x) / 2.f;
-            float yOffset = (DirectX::GetWindowSize(true).y - DirectX::GetWindowSize(false).y) / 2.f;
-            ImGui::SetWindowPos({ xOffset, yOffset }, ImGuiCond_Always);
-            ImGui::SetWindowSize(s_Cache.Winsize, ImGuiCond_Always);
+                //Set window properties
+                float xOffset = (DirectX::GetWindowSize(true).x - DirectX::GetWindowSize(false).x) / 2.f;
+                float yOffset = (DirectX::GetWindowSize(true).y - DirectX::GetWindowSize(false).y) / 2.f;
+                ImGui::SetWindowPos({ xOffset, yOffset }, ImGuiCond_Always);
+                ImGui::SetWindowSize(s_Cache.Winsize, ImGuiCond_Always);
 
-            Esp::Render();
+                Esp::Render();
 
-            s_Cache.Window->DrawList->PushClipRectFullScreen();
+                s_Cache.Window->DrawList->PushClipRectFullScreen();
 
-            ImGui::PopStyleColor();
-            ImGui::PopStyleVar();
-            ImGui::End();
-        });
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar();
+                ImGui::End();
+            });
     }
 
     if (CanDrawRadar())

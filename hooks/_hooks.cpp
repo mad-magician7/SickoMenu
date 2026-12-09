@@ -6,6 +6,7 @@
 #include "main.h"
 #include "SignatureScan.hpp"
 #include "game.h"
+#include "shields.h"
 
 using namespace Game;
 
@@ -35,7 +36,69 @@ bool UnhookFunction(PVOID* ppPointer, PVOID pDetour, const char* functionName) {
 }
 
 #define UNHOOKFUNC(n) if (!UnhookFunction(&(PVOID&)n, d ## n, #n)) return;
+// ---- Intro skip that actually fires ----
+// IntroCutscene::ShowTeam()/ShowRole() only build the coroutine object. They are tiny and get inlined into CoBegin, so detouring
+// them never fires (the log showed no "skipping ..." line in a real round). The coroutine's own MoveNext does run, so that is what
+// gets hooked. Its class name carries a version number (<ShowRole>d__NN), so it is looked up at runtime.
+typedef bool (*IntroMoveNext_t)(void* __this, const MethodInfo* method);
+static IntroMoveNext_t oIntroShowTeamMoveNext = nullptr;
+static IntroMoveNext_t oIntroShowRoleMoveNext = nullptr;
 
+static bool dIntroShowTeamMoveNext(void* __this, const MethodInfo* method) {
+	Shields::OnIntroScreen();
+	if (!State.PanicMode && State.AutoLevelFarmActive) {
+		LOG_DEBUG("AutoLevelFarm: team reveal skipped");
+		return false; // "coroutine finished"
+	}
+	return oIntroShowTeamMoveNext(__this, method);
+}
+
+static bool dIntroShowRoleMoveNext(void* __this, const MethodInfo* method) {
+	Shields::OnIntroScreen();
+	if (!State.PanicMode && State.AutoLevelFarmActive) {
+		LOG_DEBUG("AutoLevelFarm: role screen skipped");
+		return false;
+	}
+	return oIntroShowRoleMoveNext(__this, method);
+}
+
+static void* FindIntroMoveNext(const char* prefix) {
+	try {
+		auto domain = il2cpp_domain_get();
+		auto assembly = il2cpp_domain_assembly_open(domain, "Assembly-CSharp");
+		if (assembly == nullptr) { LOG_ERROR("Intro skip: Assembly-CSharp not found"); return nullptr; }
+		Il2CppClass* intro = il2cpp_class_from_name(assembly->image, "", "IntroCutscene");
+		if (intro == nullptr) { LOG_ERROR("Intro skip: IntroCutscene class not found"); return nullptr; }
+		void* iter = nullptr;
+		while (Il2CppClass* nested = il2cpp_class_get_nested_types(intro, &iter)) {
+			const char* name = il2cpp_class_get_name(nested);
+			if (name == nullptr || strncmp(name, prefix, strlen(prefix)) != 0) continue;
+			const MethodInfo* move = il2cpp_class_get_method_from_name(nested, "MoveNext", 0);
+			if (move != nullptr && move->methodPointer != nullptr) {
+				LOG_DEBUG(std::format("Intro skip: found {}.MoveNext", name));
+				return (void*)move->methodPointer;
+			}
+		}
+		LOG_ERROR(std::string("Intro skip: no nested class starting with ") + prefix);
+	}
+	catch (...) { LOG_ERROR("Intro skip: exception while looking up the coroutine class"); }
+	return nullptr;
+}
+
+// Best effort: a failure here is only logged, it never stops the other hooks.
+static void InstallIntroMoveNextHooks() {
+	oIntroShowTeamMoveNext = (IntroMoveNext_t)FindIntroMoveNext("<ShowTeam>d__");
+	oIntroShowRoleMoveNext = (IntroMoveNext_t)FindIntroMoveNext("<ShowRole>d__");
+	if (oIntroShowTeamMoveNext != nullptr && !HookFunction(&(PVOID&)oIntroShowTeamMoveNext, (PVOID)dIntroShowTeamMoveNext, "IntroCutscene.ShowTeam.MoveNext"))
+		oIntroShowTeamMoveNext = nullptr;
+	if (oIntroShowRoleMoveNext != nullptr && !HookFunction(&(PVOID&)oIntroShowRoleMoveNext, (PVOID)dIntroShowRoleMoveNext, "IntroCutscene.ShowRole.MoveNext"))
+		oIntroShowRoleMoveNext = nullptr;
+}
+
+static void RemoveIntroMoveNextHooks() {
+	if (oIntroShowTeamMoveNext != nullptr) UnhookFunction(&(PVOID&)oIntroShowTeamMoveNext, (PVOID)dIntroShowTeamMoveNext, "IntroCutscene.ShowTeam.MoveNext");
+	if (oIntroShowRoleMoveNext != nullptr) UnhookFunction(&(PVOID&)oIntroShowRoleMoveNext, (PVOID)dIntroShowRoleMoveNext, "IntroCutscene.ShowRole.MoveNext");
+}
 void DetourInitilization() {
 	DetourTransactionBegin();
 	DetourUpdateThread(GetCurrentThread());
@@ -246,6 +309,7 @@ void DetourInitilization() {
 	HOOKFUNC(MapCountOverlay_OnDisable);
 	HOOKFUNC(BanMenu_Select);
 	HOOKFUNC(IntroCutscene_ShowTeam);
+	HOOKFUNC(IntroCutscene_ShowRole);
 	HOOKFUNC(LogicOptionsHnS_GetCrewmateLeadTime);
 	HOOKFUNC(GameContainer_SetupGameInfo);
 	HOOKFUNC(ChatNotification_SetUp);
@@ -328,14 +392,18 @@ void DetourInitilization() {
 	HOOKFUNC(PlayerPhysics_RpcBootFromVent);
 	HOOKFUNC(InnerNetClient_HandleGameDataInner);
 	HOOKFUNC(InnerNetObjectCollection_TryAddNetObject);
+	HOOKFUNC(InnerNetClient_HandleMessage);
 
+	HOOKFUNC(SceneManager_LoadScene);
+
+	InstallIntroMoveNextHooks();
 	if (!HookFunction(&(PVOID&)oPresent, dPresent, "D3D_PRESENT_FUNCTION")) return;
 
 	DetourTransactionCommit();
 }
 
 void DetourUninitialization()
- {
+{
 	DetourTransactionBegin();
 	DetourUpdateThread(GetCurrentThread());
 
@@ -488,6 +556,7 @@ void DetourUninitialization()
 	UNHOOKFUNC(MapCountOverlay_OnDisable);
 	UNHOOKFUNC(BanMenu_Select);
 	UNHOOKFUNC(IntroCutscene_ShowTeam);
+	UNHOOKFUNC(IntroCutscene_ShowRole);
 	UNHOOKFUNC(LogicOptionsHnS_GetCrewmateLeadTime);
 	UNHOOKFUNC(GameContainer_SetupGameInfo);
 	UNHOOKFUNC(ChatNotification_SetUp);
@@ -567,7 +636,11 @@ void DetourUninitialization()
 	UNHOOKFUNC(PlayerPhysics_RpcBootFromVent);
 	UNHOOKFUNC(InnerNetClient_HandleGameDataInner);
 	UNHOOKFUNC(InnerNetObjectCollection_TryAddNetObject);
+	UNHOOKFUNC(InnerNetClient_HandleMessage);
 
+	UNHOOKFUNC(SceneManager_LoadScene);
+
+	RemoveIntroMoveNextHooks();
 	if (DetourDetach(&(PVOID&)oPresent, dPresent) != 0) return;
 
 	DetourTransactionCommit();

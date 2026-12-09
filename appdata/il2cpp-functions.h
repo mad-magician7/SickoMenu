@@ -45,6 +45,8 @@ DO_APP_FUNC(float, Camera_get_orthographicSize, (Camera* __this, MethodInfo* met
 DO_APP_FUNC(float, Camera_get_aspect, (Camera* __this, MethodInfo* method), "UnityEngine.CoreModule, System.Single UnityEngine.Camera::get_aspect()");
 DO_APP_FUNC(Color, SpriteRenderer_get_color, (SpriteRenderer* __this, MethodInfo* method), "UnityEngine.CoreModule, UnityEngine.Color UnityEngine.SpriteRenderer::get_color()");
 DO_APP_FUNC(void, SpriteRenderer_set_color, (SpriteRenderer* __this, Color value, MethodInfo* method), "UnityEngine.CoreModule, System.Void UnityEngine.SpriteRenderer::set_color(UnityEngine.Color)");
+DO_APP_FUNC(void*, Renderer_get_material, (Renderer* __this, MethodInfo* method), "UnityEngine.CoreModule, UnityEngine.Material UnityEngine.Renderer::get_material()");
+DO_APP_FUNC(void, Material_set_color, (void* __this, Color value, MethodInfo* method), "UnityEngine.CoreModule, System.Void UnityEngine.Material::set_color(UnityEngine.Color)");
 DO_APP_FUNC(Sprite*, SpriteRenderer_get_sprite, (SpriteRenderer* __this, MethodInfo* method), "UnityEngine.CoreModule, UnityEngine.Sprite UnityEngine.SpriteRenderer::get_sprite()");
 DO_APP_FUNC(void, SpriteRenderer_set_sprite, (SpriteRenderer* __this, Sprite* sprite, MethodInfo* method), "UnityEngine.CoreModule, System.Void UnityEngine.SpriteRenderer::set_sprite(UnityEngine.Sprite)");
 DO_APP_FUNC(void, SpriteRenderer_set_flipX, (SpriteRenderer* __this, bool value, MethodInfo* method), "UnityEngine.CoreModule, System.Void UnityEngine.SpriteRenderer::set_flipX(System.Boolean)");
@@ -201,6 +203,10 @@ DO_APP_FUNC(ClientData*, InnerNetClient_GetHost, (InnerNetClient* __this, Method
 DO_APP_FUNC(ClientData*, InnerNetClient_GetClientFromCharacter, (InnerNetClient* __this, PlayerControl* character, MethodInfo* method), "Assembly-CSharp, InnerNet.ClientData InnerNet.InnerNetClient::GetClientFromCharacter(PlayerControl)");
 DO_APP_FUNC(void, InnerNetClient_KickPlayer, (InnerNetClient* __this, int32_t clientId, bool ban, MethodInfo* method), "Assembly-CSharp, System.Void InnerNet.InnerNetClient::KickPlayer(System.Int32, System.Boolean)");
 DO_APP_FUNC(void, AmongUsClient_KickNotJoinedPlayers, (AmongUsClient* __this, MethodInfo* method), "Assembly-CSharp, System.Void AmongUsClient::KickNotJoinedPlayers()");
+DO_APP_FUNC(void, InnerNetClient_HandleMessage, (InnerNetClient* __this, MessageReader* reader, SendOption__Enum sendOption, MethodInfo* method), "Assembly-CSharp, System.Void InnerNet.InnerNetClient::HandleMessage(Hazel.MessageReader, Hazel.SendOption)");
+DO_APP_FUNC(MessageWriter*, InnerNetClient_StartEndGame, (InnerNetClient* __this, MethodInfo* method), "Assembly-CSharp, Hazel.MessageWriter InnerNet.InnerNetClient::StartEndGame()");
+DO_APP_FUNC(void, InnerNetClient_FinishEndGame, (InnerNetClient* __this, MessageWriter* msg, MethodInfo* method), "Assembly-CSharp, System.Void InnerNet.InnerNetClient::FinishEndGame(Hazel.MessageWriter)");
+DO_APP_FUNC(void, InnerNetClient_JoinGame, (InnerNetClient* __this, MethodInfo* method), "Assembly-CSharp, System.Void InnerNet.InnerNetClient::JoinGame()");
 DO_APP_FUNC(void, InnerNetClient_SendStartGame, (InnerNetClient* __this, MethodInfo* method), "Assembly-CSharp, System.Void InnerNet.InnerNetClient::SendStartGame()");
 DO_APP_FUNC(void*, AmongUsClient_CoStartGame, (AmongUsClient* __this, MethodInfo* method), "Assembly-CSharp, System.Collections.IEnumerator AmongUsClient::CoStartGame()");
 DO_APP_FUNC(void, InnerNetClient_Update, (InnerNetClient* __this, MethodInfo* method), "Assembly-CSharp, System.Void InnerNet.InnerNetClient::Update()");
@@ -436,6 +442,10 @@ DO_APP_FUNC(void, EndGameNavigation_ShowDefaultNavigation, (EndGameNavigation* _
 //DO_APP_FUNC(void*, EndGameNavigation_CoJoinGame, (EndGameNavigation* __this, MethodInfo* method), "Assembly-CSharp, System.Collections.IEnumerator EndGameNavigation::CoJoinGame()");
 DO_APP_FUNC(void*, AmongUsClient_CoJoinOnlineGameFromCode, (AmongUsClient* __this, int32_t gameId, bool fromEnterCode, MethodInfo* method), "Assembly-CSharp, System.Collections.IEnumerator AmongUsClient::CoJoinOnlineGameFromCode(System.Int32, System.Boolean)");
 DO_APP_FUNC(void*, AmongUsClient_CoFindGameInfoFromCodeAndJoin, (AmongUsClient* __this, int32_t gameId, MethodInfo* method), "Assembly-CSharp, System.Collections.IEnumerator AmongUsClient::CoFindGameInfoFromCodeAndJoin(System.Int32)");
+DO_APP_FUNC(void*, AmongUsClient_CoCreateOnlineGame, (AmongUsClient* __this, MethodInfo* method), "Assembly-CSharp, System.Collections.IEnumerator AmongUsClient::CoCreateOnlineGame()");
+DO_APP_FUNC(void, CreateGameOptions_SetTag, (CreateGameOptions* __this, int32_t i, MethodInfo* method), "Assembly-CSharp, System.Void CreateGameOptions::SetTag(System.Int32)");
+DO_APP_FUNC(void, CreateGameOptions_Confirm, (CreateGameOptions* __this, MethodInfo* method), "Assembly-CSharp, System.Void CreateGameOptions::Confirm()");
+DO_APP_FUNC(void, MainMenuManager_OpenCreateGame, (MainMenuManager* __this, MethodInfo* method), "Assembly-CSharp, System.Void MainMenuManager::OpenCreateGame()");
 DO_APP_FUNC(void*, MonoBehaviour_StartCoroutine, (MonoBehaviour* __this, void* routine, MethodInfo* method), "UnityEngine.CoreModule, UnityEngine.Coroutine UnityEngine.MonoBehaviour::StartCoroutine(System.Collections.IEnumerator)");
 DO_APP_FUNC(PlayerBodyTypes__Enum, HideAndSeekManager_GetBodyType, (HideAndSeekManager* __this, PlayerControl* player, MethodInfo* method), "Assembly-CSharp, PlayerBodyTypes HideAndSeekManager::GetBodyType(PlayerControl)");
 DO_APP_FUNC(PlayerBodyTypes__Enum, NormalGameManager_GetBodyType, (NormalGameManager* __this, PlayerControl* player, MethodInfo* method), "Assembly-CSharp, PlayerBodyTypes NormalGameManager::GetBodyType(PlayerControl)");

@@ -1,4 +1,6 @@
 #include "pch-il2cpp.h"
+#define LocalInLobby (((*Game::pAmongUsClient)->fields._.NetworkMode == NetworkModes__Enum::LocalGame) && ((*Game::pAmongUsClient)->fields._.GameState == InnerNetClient_GameStates__Enum::Joined))
+
 #include "host_tab.h"
 #include "utility.h"
 #include "game.h"
@@ -6,8 +8,11 @@
 #include "gui-helpers.hpp"
 #include "_hooks.h"
 #include "sabotage_tab.h"
+#include "shields.h"
+#include <cstdio>
 
 bool editingAutoStartPlayerCount = false;
+extern int g_farmPlannedFrames; // kill frames the current farm round started with (set in InnerNetClient.cpp)
 
 namespace HostTab {
     enum Groups {
@@ -184,10 +189,16 @@ namespace HostTab {
 
             ImGui::SameLine(100 * State.dpiScale);
 
+            // the panel fills the room that is left in the menu window: with a fixed 500 it was wider than the window, so everything at its right edge
+            // (the scroll bar of the Utils group) was cut off by the window and showed as a thin sliver
             if (openUtils)
-                ImGui::BeginChild("###HostButtons", ImVec2(500 * State.dpiScale, 0), true, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            else
-                ImGui::BeginChild("###HostButtons", ImVec2(500 * State.dpiScale, 0), true, ImGuiWindowFlags_NoBackground);
+                ImGui::BeginChild("###HostButtons", ImVec2(0, 0), true, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            else {
+                // the scroll bar of the lobby is long (a lot of content): its handle keeps a size that can be grabbed
+                ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, (std::max)(ImGui::GetStyle().GrabMinSize, 80.f * State.dpiScale));
+                ImGui::BeginChild("###HostButtons", ImVec2(0, 0), true, ImGuiWindowFlags_NoBackground);
+                ImGui::PopStyleVar();
+            }
 
             ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
             if (TabGroup("Utils", openUtils)) {
@@ -218,7 +229,10 @@ namespace HostTab {
                 }
             }
             GameOptions options;
-            ImGui::BeginChild("###Host", ImVec2(500 * State.dpiScale, 0), true, ImGuiWindowFlags_NoBackground);
+            // this child is as wide as the panel around it, and its scroll bar handle is long enough to click on
+            ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, (std::max)(ImGui::GetStyle().GrabMinSize, 80.f * State.dpiScale));
+            ImGui::BeginChild("###Host", ImVec2(0, 0), true, ImGuiWindowFlags_NoBackground);
+            ImGui::PopStyleVar();
             if (openUtils) {
                 if (IsInLobby()) {
                     ImGui::Dummy(ImVec2(0, 2) * State.dpiScale);
@@ -252,7 +266,7 @@ namespace HostTab {
                             //const std::string playerName = hex_buf;
                             const std::string& playerName = convert_from_string(outfit->fields.PlayerName);
                             //player colors in host tab by gdjkhp (https://github.com/GDjkhp/AmongUsMenu/commit/53b017183bac503c546f198e2bc03539a338462c)
-							//now with role colors in role selection
+                            //now with role colors in role selection
                             if (CustomListBoxIntColored((playerName + "###" + ToString(playerData)).c_str(), reinterpret_cast<int*>(&State.assignedRoles[index]), ROLE_NAMES, 80 * State.dpiScale, AmongUsColorToImVec4(GetPlayerColor(outfit->fields.ColorId)), 0, RemoveHtmlTags(playerName).c_str(), ROLE_NAMES_COLOR, IM_ARRAYSIZE(ROLE_NAMES_COLOR)))
                             {
                                 State.engineers_amount = (int)GetRoleCount(RoleType::Engineer);
@@ -282,13 +296,13 @@ namespace HostTab {
                                     State.impostors_amount = (int)GetRoleCount(RoleType::Impostor);
                                     State.crewmates_amount = (int)GetRoleCount(RoleType::Crewmate);
                                 }
-                                if (State.assignedRoles[index] == RoleType::Engineer || State.assignedRoles[index] == RoleType::Scientist ||
+                                /* /if (State.assignedRoles[index] == RoleType::Engineer || State.assignedRoles[index] == RoleType::Scientist ||
                                     State.assignedRoles[index] == RoleType::Tracker || State.assignedRoles[index] == RoleType::Noisemaker ||
                                     State.assignedRoles[index] == RoleType::Detective || State.assignedRoles[index] == RoleType::Judge ||
                                     State.assignedRoles[index] == RoleType::Crewmate) {
                                     if (State.engineers_amount + State.scientists_amount + State.trackers_amount + State.noisemakers_amount + State.detectives_amount + State.judges_amount + State.crewmates_amount >= (int)playerAmount)
                                         State.assignedRoles[index] = RoleType::Random;
-                                } //Some may set all players to non imps. This hangs the game on beginning. Leave space to Random so we have imps. 
+                                } //Some may set all players to non imps. This hangs the game on beginning. Leave space to Random so we have imps. */
 
                                 if (options.GetGameMode() == GameModes__Enum::HideNSeek)
                                 {
@@ -448,8 +462,7 @@ namespace HostTab {
                 const int32_t currentMaxPlayers = options.GetMaxPlayers();
                 const int32_t minPlayers = 4, maxAllowedPlayers = static_cast<int32_t>(Game::MAX_PLAYERS);
                 int32_t newMaxPlayers = std::clamp(currentMaxPlayers, minPlayers, maxAllowedPlayers);
-#define LocalInLobby (((*Game::pAmongUsClient)->fields._.NetworkMode == NetworkModes__Enum::LocalGame) && ((*Game::pAmongUsClient)->fields._.GameState == InnerNetClient_GameStates__Enum::Joined))
-                if ((LocalInLobby || !State.SafeMode) && IsInLobby() && ImGui::InputInt("Max Players", &newMaxPlayers)) {
+                if ((IsHost() || !State.SafeMode) && IsInLobby() && ImGui::InputInt("Max Players", &newMaxPlayers)) {
                     newMaxPlayers = std::clamp(newMaxPlayers, minPlayers, maxAllowedPlayers);
                     GameOptions().SetInt(app::Int32OptionNames__Enum::MaxPlayers, newMaxPlayers);
                     SyncAllSettings();
@@ -507,25 +520,154 @@ namespace HostTab {
                 if (ToggleButton("Disable All Votekicks", &State.DisableAllVotekicks))
                     State.Save();
 
-                if (IsInLobby()) {
-                    std::vector<const char*> GAMEMODES = { "Default", "Task Speedrun" };
-                    if (State.DisableHostAnticheat) GAMEMODES = { "Default", "Task Speedrun", "Battle Royale" };
-                    int maxIndex = State.DisableHostAnticheat ? 2 : 1;
+                {
+                    std::vector<const char*> GAMEMODES = { "Default", "Task Speedrun", "Shields" };
+                    if (State.DisableHostAnticheat) GAMEMODES = { "Default", "Task Speedrun", "Shields", "Battle Royale" };
+                    int maxIndex = State.DisableHostAnticheat ? 3 : 2;
                     State.GameMode = std::clamp(State.GameMode, 0, maxIndex);
-                    if (CustomListBoxInt("Game Mode", &State.GameMode, GAMEMODES, 100 * State.dpiScale)) {
+                    if (IsInLobby() && CustomListBoxInt("Game Mode", &State.GameMode, GAMEMODES, 100 * State.dpiScale)) {
                         State.TaskSpeedrun = (State.GameMode == 1);
-                        State.BattleRoyale = (State.DisableHostAnticheat && State.GameMode == 2);
+                        State.Shields = (State.GameMode == 2);
+                        State.BattleRoyale = (State.DisableHostAnticheat && State.GameMode == 3);
+                        State.ShieldsRunning = false;
+                        State.ShieldsPaused = false;
+                        Shields::Reset();
                         State.Save();
                     }
 
-                    if (ToggleButton("End Game After Duration", &State.UseGameModeDuration)) {
-                        State.Save();
-                    }
-
-                    if (State.UseGameModeDuration) {
+                    if (State.GameMode == 1 || State.GameMode == 3) {
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("Game Duration", &State.GameModeDuration)) {
-                            State.GameModeDuration = std::clamp(State.GameModeDuration, 100, 1000);
+                            State.GameModeDuration = std::clamp(State.GameModeDuration, 100, 500);
+                        }
+                    }
+
+                    if (State.Shields) {
+                        ImGui::Dummy(ImVec2(2, 2) * State.dpiScale);
+                        BoldText("Shields");
+                        ImGui::TextWrapped("Status: %s", Shields::GetStatusText().c_str());
+                        ImGui::Text("Stage: %s   Cycle: %d   Round: %d", Shields::GetStage() == Shields::Stage::Farm ? "Farm" : "Drain", Shields::GetCycle(), Shields::GetRound());
+                        float secondsLeft = Shields::GetRoundSecondsLeft();
+                        if (secondsLeft >= 0.f) {
+                            const float total = Shields::GetRoundSecondsTotal();
+                            const float frac = total > 0.f ? std::clamp(1.f - secondsLeft / total, 0.f, 1.f) : 1.f;
+                            char bar[48];
+                            snprintf(bar, sizeof(bar), "%s  %.0f s left", Shields::GetStage() == Shields::Stage::Farm ? "Farm round" : "Drain", secondsLeft);
+                            ImGui::ProgressBar(frac, ImVec2(-1.f, 0.f), bar);
+                        }
+
+                        if (State.ShieldsRunning) {
+                            if (AnimatedButton("Restart Cycle")) Shields::Reset();
+                        }
+                        if (ToggleButton("Start Automation", &State.ShieldsRunning)) {
+                            State.ShieldsPaused = false;
+                            Shields::StartAutomation();   // a fresh cycle every time it is switched on (the listed players keep their stages)
+                        }
+                        if (State.ShieldsRunning) {
+                            ImGui::SameLine();
+                            ToggleButton("Pause Automation", &State.ShieldsPaused);
+                        }
+                        if (ToggleButton("Announce In Chat", &State.ShieldsAnnounce)) State.Save();
+                        ImGui::SameLine();
+                        if (ToggleButton("Freeze Farmers", &State.ShieldsFreezeFarmers)) State.Save();
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Farm rounds: the impostors and the crewmate each of them farms on are teleported to a vent and cannot move.");
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputInt("Lobby Capacity##Shields", &State.ShieldsLobbyCapacity)) State.ShieldsLobbyCapacity = std::clamp(State.ShieldsLobbyCapacity, 4, 15);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputInt("Max Impostors##Shields", &State.ShieldsMaxImpostors)) State.ShieldsMaxImpostors = std::clamp(State.ShieldsMaxImpostors, 1, 4);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputFloat("Round Length (s)##Shields", &State.AutoEndTimer, 1.f, 10.f, "%.0f")) State.AutoEndTimer = (std::max)(State.AutoEndTimer, 1.f);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputFloat("Drain Length (s)##Shields", &State.ShieldsDrainTimer, 1.f, 10.f, "%.0f")) State.ShieldsDrainTimer = std::clamp(State.ShieldsDrainTimer, 30.f, 600.f);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputInt("Protect Delay (ms)##Shields", &State.ShieldsProtectDelayMs)) State.ShieldsProtectDelayMs = std::clamp(State.ShieldsProtectDelayMs, 10, 1000);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputFloat("Wait For Players (s)##Shields", &State.AutoStartTimer, 1.f, 10.f, "%.0f")) State.AutoStartTimer = std::clamp(State.AutoStartTimer, 5.f, 600.f);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputFloat("Overrule Delay (s)##Shields", &State.ShieldsOverruleDelay, 0.5f, 1.f, "%.1f")) State.ShieldsOverruleDelay = std::clamp(State.ShieldsOverruleDelay, 0.f, 15.f);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputInt("Discussion Timer (s)##Shields", &State.ShieldsRoundGap)) State.ShieldsRoundGap = std::clamp(State.ShieldsRoundGap, 5, 300);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        if (ImGui::InputInt("Rejoin After Drain (s)##Shields", &State.ShieldsRejoinAfterDrain)) State.ShieldsRejoinAfterDrain = std::clamp(State.ShieldsRejoinAfterDrain, 0, 300);
+                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        {
+                            // the two selectors below the last bar, the same width, with the left / right arrows
+                            static const std::vector<const char*> kDrainModes = { "Drain By Meeting", "Drain By Timer" };
+                            static const std::vector<const char*> kEjectModes = { "Eject By Overrule", "Eject By Vote Off" };
+                            const float selectorWidth = 150 * State.dpiScale;   // the same width as the stage selectors
+                            if (CustomListBoxInt("Drain Mode##Shields", &State.ShieldsDrainMode, kDrainModes, selectorWidth)) State.Save();
+                            if (CustomListBoxInt("Eject Mode##Shields", &State.ShieldsEjectMode, kEjectModes, selectorWidth)) State.Save();
+                        }
+
+                        auto shieldRows = Shields::GetRows();
+                        if (!shieldRows.empty()) {
+                            ImGui::Dummy(ImVec2(2, 2) * State.dpiScale);
+                            static const char* kShieldStages[] = { "Waiting for a turn", "Holds XP (draining)", "Drained", "Patched" };
+                            for (const auto& row : shieldRows) {
+                                // every stage has its own color: the crewmate, noisemaker and scientist role colors, patched is red
+                                auto stageColor = [](int stage) {
+                                    switch (stage) {
+                                    case 0: return State.CrewmateColor;
+                                    case 1: return State.NoisemakerColor;
+                                    case 2: return State.ScientistColor;
+                                    default: return ImVec4(1.f, 0.35f, 0.35f, 1.f);
+                                    }
+                                    };
+                                ImVec4 col = stageColor((int)row.Stage);
+                                col.w = row.Online ? 1.f : 0.6f;
+                                // the stage selector below already says the stage: only an impostor in the current round gets a note (in red)
+                                const bool impThisRound = row.Status.rfind("impostor this round", 0) == 0;
+                                ImGui::TextColored(col, "%s  Lv %d", row.Name.c_str(), row.Level);
+                                if (impThisRound) {
+                                    ImGui::SameLine();
+                                    ImGui::TextColored(ImVec4(1.f, 0.25f, 0.25f, col.w), "impostor this round");
+                                }
+                                if (row.Status.find("set by hand") != std::string::npos) {
+                                    ImGui::SameLine();
+                                    ImGui::TextColored(ImVec4(1.f, 0.35f, 0.35f, col.w), "(Manual Set)");
+                                }
+                                if (!row.Online) {
+                                    ImGui::SameLine();
+                                    ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 0.8f), "(offline)");
+                                }
+                                // the stage can be set by hand (a player the mod lost track of, a lobby that was already farming when you took it over)
+                                ImGui::PushID(row.Key.c_str());
+                                // the combo and the left / right arrows (same look as the other selectors in the menu)
+                                const float stageSpacing = ImGui::GetStyle().ItemInnerSpacing.x;
+                                ImGui::SetNextItemWidth(150 * State.dpiScale);
+                                ImGui::PushStyleColor(ImGuiCol_Text, stageColor((int)row.Stage));
+                                const bool stageOpen = ImGui::BeginCombo("##ShieldsStage", kShieldStages[(int)row.Stage], ImGuiComboFlags_NoArrowButton);
+                                ImGui::PopStyleColor();
+                                if (stageOpen) {
+                                    for (int i = 0; i < 4; i++) {
+                                        ImGui::PushStyleColor(ImGuiCol_Text, stageColor(i));
+                                        const bool picked = ImGui::Selectable(kShieldStages[i], (int)row.Stage == i);
+                                        ImGui::PopStyleColor();
+                                        if (picked) Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)i);
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                                ImGui::SameLine(0, stageSpacing);
+                                if (ImGui::ArrowButton("##ShieldsStageLeft", ImGuiDir_Left))
+                                    Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)(((int)row.Stage + 3) % 4));
+                                ImGui::SameLine(0, stageSpacing);
+                                if (ImGui::ArrowButton("##ShieldsStageRight", ImGuiDir_Right))
+                                    Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)(((int)row.Stage + 1) % 4));
+                                if (!row.Online) {
+                                    ImGui::SameLine(0, stageSpacing);
+                                    if (ImGui::SmallButton("Remove")) Shields::RemovePlayer(row.Key);
+                                }
+                                ImGui::PopID();
+                            }
                         }
                     }
                 }
@@ -542,7 +684,20 @@ namespace HostTab {
                 if (State.AutoStartGame) {
                     ImGui::Text("Start After");
                     ImGui::SameLine();
-                    ImGui::InputInt("sec", &State.AutoStartTimer);
+                    ImGui::InputFloat("sec##AutoStart", &State.AutoStartTimer, 0.5f, 1.0f, "%.1f");
+                    if (State.AutoStartTimer < 0.5f) State.AutoStartTimer = 0.5f;
+                    if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                }
+
+                if (ToggleButton("Auto End Game", &State.AutoEndGame))
+                    State.Save();
+
+                if (State.AutoEndGame) {
+                    ImGui::Text("End After");
+                    ImGui::SameLine();
+                    ImGui::InputFloat("sec##AutoEnd", &State.AutoEndTimer, 0.5f, 1.0f, "%.1f");
+                    if (State.AutoEndTimer < 0.5f) State.AutoEndTimer = 0.5f;
+                    if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                 }
 
                 /*if (ToggleButton("Auto Start Game (By Player Count)", &State.AutoStartGamePlayers))
@@ -595,7 +750,7 @@ namespace HostTab {
 
                     if (IsInGame()) {
                         static int validEndReason = 0;
-                        
+
                         if (!State.SafeMode) {
                             validEndReason = std::clamp(validEndReason, 0, 8);
                             CustomListBoxIntColored("Reason", &validEndReason, GAMEENDREASONS, 120.0f * State.dpiScale, ImVec4(0.f, 0.f, 0.f, 0.f), 0, "", GAMEENDREASONCOLORS, IM_ARRAYSIZE(GAMEENDREASONCOLORS));
@@ -652,7 +807,7 @@ namespace HostTab {
                     }
                 }
 
-				if (ToggleButton("Allow Players Joining with Preferred Colors", &State.AllowPreferredColor)) {
+                if (ToggleButton("Allow Players Joining with Preferred Colors", &State.AllowPreferredColor)) {
                     State.Save();
                 }
 
@@ -687,49 +842,41 @@ namespace HostTab {
                     State.Save();
                 }
 
-                /*if (IsInLobby()) {
-                    static int banMinutes = 240;
-
-                    if (ImGui::Button("Give Disconnect Penalty for Everyone")) {
-                        State.lobbyRpcQueue.push(new SpamBanMinutes(banMinutes));
+                // Number of frames used by the manual level-farm control.
+                static int s_manualFarmFrames = 1500;
+                if (GetAllPlayerControl().size() == 1 && IsInGame()) {
+                    if (!State.farmLoop) {
+                        ImGui::InputInt("Farm frames", &s_manualFarmFrames);
+                        s_manualFarmFrames = std::clamp(s_manualFarmFrames, 1, 20000);
                     }
+                }
 
-                    ImGui::SetNextItemWidth(150.f * State.dpiScale);
-                    if (ImGui::InputInt("Penalty Time", &banMinutes, 5, 60)) {
-                        banMinutes = std::clamp((int)(banMinutes / 5) * 5, 5, 1380);
-                    }
-                }*/
-
-                int maxPackedRpcs = GetMessagePackingLimit();
+                const int maxPackedRpcs = GetMessagePackingLimit();
 
 #define LocalInGame (((*Game::pAmongUsClient)->fields._.NetworkMode == NetworkModes__Enum::LocalGame) && ((*Game::pAmongUsClient)->fields._.GameState == InnerNetClient_GameStates__Enum::Started))
-                if (GetAllPlayerControl().size() == 1 && IsInMultiplayerGame() && !LocalInGame) { \
-                    if (!State.farmLoop && AnimatedButton(std::format("Level Farm ({} Kills)", 5000 * maxPackedRpcs).c_str())) {
+                if (GetAllPlayerControl().size() == 1 && IsInMultiplayerGame() && !LocalInGame) {
+                    char farmButtonLabel[96];
+                    std::snprintf(farmButtonLabel, sizeof(farmButtonLabel), "Level Farm (%d Kills)", 5000 * maxPackedRpcs);
+                    if (!State.farmLoop && AnimatedButton(farmButtonLabel)) {
                         State.rpcQueue.push(new RpcSetRole(*Game::pLocalPlayer, RoleTypes__Enum::ImpostorGhost));
-                        State.farmCount = 5000; //controls how many times the player is to be murdered
+                        State.farmCount = s_manualFarmFrames; //controls how many times the player is to be murdered
+                        g_farmPlannedFrames = s_manualFarmFrames;
                         State.farmLoop = true;
                     }
-                    if (State.farmLoop && AnimatedButton("Stop Level Farm")) {
+                    if (State.farmLoop && AnimatedButton("End Level Farm")) {
                         State.farmLoop = false;
                         State.farmCount = 0;
-                        /*State.rpcQueue.push(new RpcSetRole(*Game::pLocalPlayer, RoleTypes__Enum::Impostor));
-                        State.rpcQueue.push(new SetRole(RoleTypes__Enum::Impostor));
-                        State.rpcQueue.push(new RpcEndGame(GameOverReason__Enum::ImpostorsByKill));*/
+                        State.FarmEndIsQuickCycle = false;
+                        State.CurrentFarmEndPhase = Settings::FarmEndPhase::SetRealRole;
+                        State.FarmEndPhaseTimer = 0.f;
                     }
                     if (State.farmLoop) {
-                        ImGui::SameLine();
-                        ImGui::Text("(%d Kills)", (5000 - State.farmCount) * maxPackedRpcs);
-                    }
-                    else {
-                        ImGui::SameLine();
-                        if (AnimatedButton("Set Impostor Role")) {
-                            State.rpcQueue.push(new RpcSetRole(*Game::pLocalPlayer, RoleTypes__Enum::Impostor));
-                            State.rpcQueue.push(new SetRole(RoleTypes__Enum::Impostor));
-                        }
-                        ImGui::SameLine();
-                        if (AnimatedButton("End Game (Impostor Win)")) {
-                            State.rpcQueue.push(new RpcEndGame(GameOverReason__Enum::ImpostorsByKill));
-                        }
+                        // kills sent so far / planned. The planned frames are written when the round starts (auto farm in
+                        // InnerNetClient.cpp, manual button above), so this does not depend on when the menu was opened.
+                        const int plannedFrames = (std::max)(g_farmPlannedFrames, State.farmCount);
+                        const int rpcsPerFrame = 10 + GameOptions().GetInt(app::Int32OptionNames__Enum::MaxPlayers) * 2;
+                        ImGui::Text(std::format("({} / {} Kills, {} frames left)",
+                            (plannedFrames - State.farmCount) * rpcsPerFrame, plannedFrames * rpcsPerFrame, State.farmCount).c_str());
                     }
                 }
 

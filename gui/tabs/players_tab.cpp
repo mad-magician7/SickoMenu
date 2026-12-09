@@ -156,22 +156,6 @@ namespace PlayersTab {
                 State.selectedPlayer = {};
             }
 
-            if (!State.PendingRejoinTargetFC.empty() && State.PendingRejoinReady) {
-                for (auto pc : GetAllPlayerControl()) {
-                    if (pc == nullptr) continue;
-                    auto pd = GetPlayerData(pc);
-                    if (pd == nullptr || pd->fields.Disconnected) continue;
-                    std::string fc = convert_from_string(pd->fields.FriendCode);
-                    std::string name = convert_from_string(NetworkedPlayerInfo_get_PlayerName(pd, nullptr));
-                    if (fc == State.PendingRejoinTargetFC || name == State.PendingRejoinTargetFC) {
-                        State.selectedPlayer = PlayerSelection(pc);
-                        State.selectedPlayers = { pd->fields.PlayerId };
-                        State.PendingRejoinTargetFC = "";
-                        State.PendingRejoinReady = false;
-                        break;
-                    }
-                }
-            }
 
             if ((selectingShiftingToPlayer || selectingTurningToPlayer) && !((IsHost() && IsInGame()) || !State.SafeMode)) {
                 selectingShiftingToPlayer = false;
@@ -586,10 +570,10 @@ namespace PlayersTab {
             ImGui::EndChild();
             if (ShouldUsePlayerPicker()) {
                 ImGui::SameLine();
-                ImGui::BeginChild("playerpicker#actions", ImVec2(300, 0)* State.dpiScale, true, ImGuiWindowFlags_NoBackground);
-                
+                ImGui::BeginChild("playerpicker#actions", ImVec2(300, 0) * State.dpiScale, true, ImGuiWindowFlags_NoBackground);
+
                 ImGui::Text(GetPlayerPickerDetails().c_str());
-                
+
                 ImGui::NewLine();
 
                 if (ColoredButton(ImVec4(1.f, 0.f, 0.f, 1.f), "Cancel")) {
@@ -781,6 +765,31 @@ namespace PlayersTab {
                             }
                         }
 
+                        if (!IsHost() && IsInLobby() && selectedPlayers.size() == 1 && selectedPlayers[0].has_value()
+                            && !selectedPlayers[0].validate().is_LocalPlayer()) {
+                            ImGui::SameLine();
+                            if (AnimatedButton("Auto Votekick")) {
+                                auto p = selectedPlayers[0].validate().get_PlayerControl();
+                                auto pd = GetPlayerData(p);
+                                if (pd != nullptr) {
+                                    std::string targetId = pd->fields.FriendCode ? convert_from_string(pd->fields.FriendCode) : "";
+                                    if (targetId.empty()) {
+                                        auto outfit = GetPlayerOutfit(pd);
+                                        if (outfit && outfit->fields.PlayerName) targetId = convert_from_string(outfit->fields.PlayerName);
+                                    }
+                                    if (!targetId.empty()) {
+                                        State.AutoVotekickTargetFC = targetId;
+                                        State.AutoVotekickActive = true;
+                                        State.AutoVotekickWaitingForRejoin = false;
+                                        State.AutoVotekickPendingScan = false;
+                                        State.AutoVotekickScanTimeout = 0.f;
+                                        State.AutoVotekickRoundsLeft = 2;
+                                        State.lobbyRpcQueue.push(new RpcVoteKick(p));
+                                    }
+                                }
+                            }
+                        }
+
                         auto hostId = ((InnerNetClient*)(*Game::pAmongUsClient))->fields.HostId;
 
                         if (!State.SafeMode) {
@@ -960,6 +969,36 @@ namespace PlayersTab {
                         }
                     }
 
+                    if ((State.RealRole == RoleTypes__Enum::GuardianAngel && role == RoleTypes__Enum::GuardianAngel) || (IsHost() && IsInGame()) || !State.SafeMode) {
+                        if (!State.selectedPlayers.empty()) {
+                            bool allKept = true;
+                            for (auto id : State.selectedPlayers) {
+                                if (std::find(State.KeepProtectedPlayers.begin(), State.KeepProtectedPlayers.end(), id) == State.KeepProtectedPlayers.end()) {
+                                    allKept = false;
+                                    break;
+                                }
+                            }
+                            if (allKept) {
+                                if (AnimatedButton("Remove Kill Immunity")) {
+                                    for (auto id : State.selectedPlayers)
+                                        State.KeepProtectedPlayers.erase(std::remove(State.KeepProtectedPlayers.begin(), State.KeepProtectedPlayers.end(), id), State.KeepProtectedPlayers.end());
+                                }
+                            }
+                            else if (AnimatedButton("Give Kill Immunity")) {
+                                for (auto id : State.selectedPlayers) {
+                                    if (std::find(State.KeepProtectedPlayers.begin(), State.KeepProtectedPlayers.end(), id) == State.KeepProtectedPlayers.end())
+                                        State.KeepProtectedPlayers.push_back(id);
+                                }
+                            }
+                        }
+                        if (!State.KeepProtectedPlayers.empty()) {
+                            if (!State.selectedPlayers.empty()) ImGui::SameLine();
+                            ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.4f);
+                            ImGui::InputInt("Delay (ms)", &State.KeepProtectDelayMs);
+                            State.KeepProtectDelayMs = std::max<int>(1, State.KeepProtectDelayMs);
+                        }
+                    }
+
                     if (IsHost() && selectedPlayers.size() == 1) {
                         auto pid = selectedPlayer.get_PlayerData()->fields.PlayerId;
                         bool isVoteImmune = std::find(State.VoteImmunePlayers.begin(), State.VoteImmunePlayers.end(), pid) != State.VoteImmunePlayers.end();
@@ -980,7 +1019,7 @@ namespace PlayersTab {
                                 auto pd = GetPlayerData(pc);
                                 if (pd == nullptr || pd->fields.Disconnected) continue;
                                 uint8_t otherPid = pd->fields.PlayerId;
-                                if (otherPid == pid) continue; 
+                                if (otherPid == pid) continue;
                                 candidates.push_back(otherPid);
                                 candidateNames.push_back(RemoveHtmlTags(convert_from_string(NetworkedPlayerInfo_get_PlayerName(pd, NULL))));
                             }
@@ -1074,7 +1113,7 @@ namespace PlayersTab {
                                 if (IsHost() || !State.SafeMode)
                                     State.rpcQueue.push(new RpcBootFromVent(p.validate().get_PlayerControl(),
                                         (State.mapType == Settings::MapType::Hq) ? ventId + 1 : ventId)); //MiraHQ vents start from 1 instead of 0
-                                else    
+                                else
                                     State.rpcQueue.push(new RpcBootFromVentNonHost(p.validate().get_PlayerControl(),
                                         (State.mapType == Settings::MapType::Hq) ? ventId + 1 : ventId)); //MiraHQ vents start from 1 instead of 0
                             }
@@ -1087,7 +1126,7 @@ namespace PlayersTab {
 
                                 if (IsHost() || !State.SafeMode)
                                     State.rpcQueue.push(new RpcBootFromVent(p.validate().get_PlayerControl(), randomVentId));
-                                else    
+                                else
                                     State.rpcQueue.push(new RpcBootFromVentNonHost(p.validate().get_PlayerControl(), randomVentId));
                             }
                         }
@@ -1891,7 +1930,7 @@ namespace PlayersTab {
                     if ((IsHost() || !State.SafeMode) && (IsInGame() || IsInLobby()) && selectedPlayers.size() == 1) {
                         if (!IsInMultiplayerGame() || !selectedPlayer.get_PlayerControl()->fields.roleAssigned)
                         {
-                        if (CustomListBoxIntColored("Select Role", &State.FakeRole, FAKEROLES, 100.0f * State.dpiScale, ImVec4(0.f, 0.f, 0.f, 0.f), 0, "", FAKEROLE_NAMES_COLOR, IM_ARRAYSIZE(FAKEROLE_NAMES_COLOR))) {
+                            if (CustomListBoxIntColored("Select Role", &State.FakeRole, FAKEROLES, 100.0f * State.dpiScale, ImVec4(0.f, 0.f, 0.f, 0.f), 0, "", FAKEROLE_NAMES_COLOR, IM_ARRAYSIZE(FAKEROLE_NAMES_COLOR))) {
                                 // for some reason, detective is 12 (0x0c) instead of 11, viper is 18 (0x12) instead of 12, and influencer (SpiritGuide) is 21 (0x15) instead of 20
                                 if (State.FakeRole >= 14) State.FakeRoleId = State.FakeRole + 7;
                                 else if (State.FakeRole >= 12) State.FakeRoleId = State.FakeRole + 6;
@@ -2130,7 +2169,7 @@ namespace PlayersTab {
                         if (targetFC.empty()) {
                             ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "No friend code available for this player.");
                         }
-                        else if (State.Mod_RoleNames.size() <= 1) { 
+                        else if (State.Mod_RoleNames.size() <= 1) {
                             ImGui::TextDisabled("No roles created yet - add some in the Host tab.");
                         }
                         else {

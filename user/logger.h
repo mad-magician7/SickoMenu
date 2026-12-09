@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <mutex>
 #include <assert.h>
 
 class SickoLogger {
@@ -17,8 +18,14 @@ public:
 	void Error(std::string_view message);
 	void Info(std::string_view message);
 	void HookDebug(std::string_view message, bool write = false);
+
+	// Set by the auto level farm while it drains XP with fast cycles: routine DEBUG lines are dropped, important ones
+	// (failures, kicks, scene messages, XP grants, summaries) are still written.
+	bool Quiet = false;
 private:
 	std::filesystem::path filePath;
+	std::ofstream file;   // kept open: re-opening the log for every line cost milliseconds per cycle
+	std::mutex fileMutex;
 	std::string currentVerbosity;
 };
 #define _log_source (std::string() + "SICKO - " + __func__)

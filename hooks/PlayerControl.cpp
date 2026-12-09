@@ -11,6 +11,7 @@
 #include <iostream>
 #include <optional>
 #include "logger.h"
+#include "shields.h"
 
 using namespace std::chrono;
 
@@ -623,8 +624,8 @@ void dPlayerControl_FixedUpdate(PlayerControl* __this, MethodInfo* method) {
                     break;
                 GameOptions options;
                 if (PlayerIsImpostor(localData)
-					&& options.GetBool(app::BoolOptionNames__Enum::ImpostorsCanSeeProtect))
-					break;
+                    && options.GetBool(app::BoolOptionNames__Enum::ImpostorsCanSeeProtect))
+                    break;
                 bool isPlaying = false;
                 for (auto anim : il2cpp::List(__this->fields.currentRoleAnimations))
                     if (anim->fields.effectType == RoleEffectAnimation_EffectType__Enum::ProtectLoop) {
@@ -926,7 +927,7 @@ void dPlayerControl_FixedUpdate(PlayerControl* __this, MethodInfo* method) {
 void dPlayerControl_RpcSyncSettings(PlayerControl* __this, Byte__Array* optionsByteArray, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dPlayerControl_RpcSyncSettings executed", false);
     try {
-// SaveGameOptions();
+        // SaveGameOptions();
     }
     catch (...) {
         LOG_ERROR("Exception occurred in RpcSyncSettings (PlayerControl)");
@@ -945,7 +946,7 @@ bool dPlayerControl_get_CanMove(PlayerControl* __this, MethodInfo* method) {
         auto myPhysics = __this->fields.MyPhysics;
 
         if (!State.PanicMode && __this == *Game::pLocalPlayer) {
-            if ( (State.AlwaysMove || (State.MoveInVentAndShapeshift && (__this->fields.inVent || __this->fields.shapeshifting)) ) &&
+            if ((State.AlwaysMove || (State.MoveInVentAndShapeshift && (__this->fields.inVent || __this->fields.shapeshifting))) &&
                 !State.ChatFocused && !__this->fields.petting && !__this->fields.walkingToVent && State.HasSpawnedIn) {
                 return true;
             }
@@ -1030,6 +1031,7 @@ void dPlayerControl_MurderPlayer(PlayerControl* __this, PlayerControl* target, M
 
         if (static_cast<int32_t>(resultFlags) & static_cast<int32_t>(MurderResultFlags__Enum::Succeeded)) {
             State.validDeadBodyIds.push_back(target->fields.PlayerId);
+            if (!State.PanicMode && State.Shields && IsHost()) Shields::OnMurder(__this, target);   // a farmer who kills is made a ghost
         }
         auto killer = GetEventPlayerControl(__this);
         auto victim = GetEventPlayerControl(target);
@@ -1058,7 +1060,7 @@ void dPlayerControl_MurderPlayer(PlayerControl* __this, PlayerControl* target, M
             synchronized(Replay::replayEventMutex) {
                 State.liveReplayEvents.emplace_back(std::make_unique<KillEvent>(source, victim.value(), PlayerControl_GetTruePosition(__this, NULL), PlayerControl_GetTruePosition(target, NULL)));
                 State.liveConsoleEvents.emplace_back(std::make_unique<KillEvent>(source, victim.value(), PlayerControl_GetTruePosition(__this, NULL), PlayerControl_GetTruePosition(target, NULL)));
-                
+
                 if (State.ShowConsoleEventsAsToasts &&
                     ConsoleGui::IsEventFiltered(EVENT_TYPES::EVENT_KILL) &&
                     ConsoleGui::IsPlayerFiltered(killerData->fields.PlayerId)) {
@@ -1099,8 +1101,8 @@ void dPlayerControl_MurderPlayer(PlayerControl* __this, PlayerControl* target, M
         if (__this->fields._.OwnerId != (*Game::pAmongUsClient)->fields._.ClientId) {
             if (!target || target->fields.protectedByGuardianId < 0)
                 __this->fields.killTimer = (std::max)(GameOptions().GetKillCooldown(), 0.f);
-			else
-				__this->fields.killTimer = (std::max)(GameOptions().GetKillCooldown() * 0.5f, 0.f);
+            else
+                __this->fields.killTimer = (std::max)(GameOptions().GetKillCooldown() * 0.5f, 0.f);
             //STREAM_DEBUG("Player " << ToString(__this) << " KillTimer " << __this->fields.killTimer);
         }
 
@@ -1239,7 +1241,7 @@ void dPlayerControl_StartMeeting(PlayerControl* __this, NetworkedPlayerInfo* tar
     if (State.ShowHookLogs) Log.HookDebug("Hook dPlayerControl_StartMeeting executed", false);
     State.BlinkPlayersTab = true;
     try {
-        if (!State.PanicMode && IsHost() && (State.DisableMeetings || (State.BattleRoyale || State.TaskSpeedrun))) {
+        if (!State.PanicMode && IsHost() && ((State.DisableMeetings && !Shields::AllowsMeeting()) || (State.BattleRoyale || State.TaskSpeedrun || (State.Shields && !Shields::AllowsMeeting())))) {
             return;
         }
 
@@ -1256,7 +1258,7 @@ void dPlayerControl_StartMeeting(PlayerControl* __this, NetworkedPlayerInfo* tar
             auto tgt = GetEventPlayer(target);
             State.liveReplayEvents.emplace_back(std::make_unique<ReportDeadBodyEvent>(source, tgt, PlayerControl_GetTruePosition(__this, NULL), GetTargetPosition(target)));
             State.liveConsoleEvents.emplace_back(std::make_unique<ReportDeadBodyEvent>(source, tgt, PlayerControl_GetTruePosition(__this, NULL), GetTargetPosition(target)));
-            
+
             if (State.ShowConsoleEventsAsToasts &&
                 ConsoleGui::IsEventFiltered(EVENT_TYPES::EVENT_REPORT) &&
                 ConsoleGui::IsPlayerFiltered(__this->fields.PlayerId)) {
@@ -1299,7 +1301,7 @@ void dPlayerControl_HandleRpc(PlayerControl* __this, uint8_t callId, MessageRead
         if (Object_1_IsNull((Object_1*)*Game::pShipStatus) &&
                 (callId == (uint8_t)RpcCalls__Enum::CloseDoorsOfType || callId == (uint8_t)RpcCalls__Enum::UpdateSystem))
             return;
-        if (IsHost() && ((((!State.PanicMode && State.DisableMeetings) || (State.BattleRoyale || State.TaskSpeedrun)) &&
+        if (IsHost() && ((((!State.PanicMode && (State.DisableMeetings && !Shields::AllowsMeeting())) || (State.BattleRoyale || State.TaskSpeedrun || (State.Shields && !Shields::AllowsMeeting()))) &&
             (callId == (uint8_t)RpcCalls__Enum::ReportDeadBody || callId == (uint8_t)RpcCalls__Enum::StartMeeting)) ||
             ((State.DisableSabotages || (State.BattleRoyale || State.TaskSpeedrun)) &&
                 ((callId == (uint8_t)RpcCalls__Enum::CloseDoorsOfType && State.mapType != Settings::MapType::Hq) || callId == (uint8_t)RpcCalls__Enum::UpdateSystem))))
@@ -1320,6 +1322,17 @@ void dPlayerControl_HandleRpc(PlayerControl* __this, uint8_t callId, MessageRead
             if (State.AntiExploit_IsClimbingZipline) State.AntiExploit_IsClimbingZipline = false;
             else if (!State.PanicMode && State.AntiExploit_UnauthorizedZiplines) return;
         }
+
+        int crew = 0, imp = 0;
+        for (auto p : GetAllPlayerData()) {
+            if (p->fields.IsDead) continue;
+            PlayerIsImpostor(p) ? imp++ : crew++;
+        }
+        bool shouldCheckMeeting = (imp >= crew) || imp == 0;
+        // the Shields drain round calls a meeting with only a few players (and with the host as the only impostor): let it through
+        if ((State.NoGameEnd || State.Shields) && shouldCheckMeeting && IsHost() && !(State.Shields && Shields::AllowsMeeting()) &&
+            (callId == (uint8_t)RpcCalls__Enum::ReportDeadBody || callId == (uint8_t)RpcCalls__Enum::StartMeeting))
+            return;
     }
     catch (...) {
         LOG_ERROR("Exception occurred in PlayerControl_HandleRpc (PlayerControl)");
@@ -1408,7 +1421,7 @@ void dGameObject_SetActive(GameObject* __this, bool value, MethodInfo* method)
 void dPlayerControl_CmdReportDeadBody(PlayerControl* __this, NetworkedPlayerInfo* target, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dPlayerControl_CmdReportDeadBody executed", false);
     try {
-        if (!State.PanicMode && IsHost() && (State.DisableMeetings || (State.BattleRoyale || State.TaskSpeedrun))) {
+        if (!State.PanicMode && IsHost() && ((State.DisableMeetings && !Shields::AllowsMeeting()) || (State.BattleRoyale || State.TaskSpeedrun || (State.Shields && !Shields::AllowsMeeting())))) {
             return;
         }
     }
@@ -1421,7 +1434,7 @@ void dPlayerControl_CmdReportDeadBody(PlayerControl* __this, NetworkedPlayerInfo
 void dPlayerControl_RpcStartMeeting(PlayerControl* __this, NetworkedPlayerInfo* target, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dPlayerControl_RpcStartMeeting executed", false);
     try {
-        if (!State.PanicMode && IsHost() && (State.DisableMeetings || (State.BattleRoyale || State.TaskSpeedrun))) {
+        if (!State.PanicMode && IsHost() && ((State.DisableMeetings && !Shields::AllowsMeeting()) || (State.BattleRoyale || State.TaskSpeedrun || (State.Shields && !Shields::AllowsMeeting())))) {
             return;
         }
     }
@@ -1553,7 +1566,7 @@ PlayerControl* getValidKillTarget() {
         if (pc == NULL || pc == *Game::pLocalPlayer || GetPlayerData(pc) == NULL) continue; // don't kill yourself
 
         auto pData = GetPlayerData(pc);
-        if (pc->fields.inVent && !((IsHost() || !State.SafeMode) && State.ShowPlayersInVents) ) continue; // don't kill people in vents if you can't see them
+        if (pc->fields.inVent && !((IsHost() || !State.SafeMode) && State.ShowPlayersInVents)) continue; // don't kill people in vents if you can't see them
         if (pData->fields.IsDead) continue; // don't kill ghosts
         if (PlayerIsImpostor(pData) && (State.PanicMode || !State.KillImpostors)) continue; // don't kill impostors
 
@@ -1797,6 +1810,7 @@ void dPlayerControl_SetLevel(PlayerControl* __this, uint32_t level, MethodInfo* 
     if (__this != *Game::pLocalPlayer && level > 2147483647) level = 2147483647; //anti level 0 exploit
 
     PlayerControl_SetLevel(__this, level, method);
+    Shields::OnLevelReport(__this, level);
 }
 
 PlayerBodyTypes__Enum dHideAndSeekManager_GetBodyType(HideAndSeekManager* __this, PlayerControl* player, MethodInfo* method) {

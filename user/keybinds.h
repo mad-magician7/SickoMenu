@@ -26,6 +26,8 @@ namespace KeyBinds {
         uint8_t Toggle_Sicko;
         uint8_t Cancel_Start;
         uint8_t Leave_Game;
+        uint8_t Create_Lobby;
+        uint8_t Pause_Quick_Farm;
     };
 
     void WndProc(UINT uMsg, WPARAM wParam, LPARAM lParam);

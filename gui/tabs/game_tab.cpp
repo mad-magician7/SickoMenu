@@ -7,6 +7,10 @@
 #include "logger.h"
 #include "toasts.hpp"
 
+extern bool AutoStartFarmEnabled();
+extern void SetAutoStartFarmEnabled(bool);
+extern std::string FarmStatusLine();
+
 static std::string strToLower(std::string str) {
     std::string new_str = "";
     for (auto i : str) {
@@ -49,7 +53,18 @@ namespace GameTab {
         else if (name == "History") CloseOtherGroups(Groups::History);
         else if (name == "Options" && (GameOptions().HasOptions() && (IsInGame() || IsInLobby()))) CloseOtherGroups(Groups::Options);
     }
+    static void KickHost()
+    {
+        if (!Game::pAmongUsClient || !*Game::pAmongUsClient ||
+            !Game::pLocalPlayer || !*Game::pLocalPlayer)
+            return;
 
+        if (!IsInGame())
+            return;
+
+        State.kickHostCount = 90;
+        State.kickHostDelay = 0;
+    }
     void Render() {
         ImGui::SameLine(100 * State.dpiScale);
         ImGui::BeginChild("###GameButtons", ImVec2(500 * State.dpiScale, 0), true, ImGuiWindowFlags_NoBackground);
@@ -263,7 +278,7 @@ namespace GameTab {
 
                 ImGui::SetNextItemWidth(100 * State.dpiScale);
                 CustomListBoxInt("Vent", &State.SelectedVentId, allVents);
-                
+
                 if (AnimatedButton("Teleport All to Vent")) {
                     for (auto p : GetAllPlayerControl()) {
                         if (State.IgnoreVentTpSelf && p == *Game::pLocalPlayer) continue;
@@ -495,6 +510,15 @@ namespace GameTab {
                 if (State.RizzUpEveryone) State.RizzUpEveryone = false;
                 State.Save();
             }
+            if (State.ChatSpam) {
+                if (!State.ChatPresets.empty()) {
+                    ImGui::SameLine();
+                    if (ToggleButton("Spam Selected Preset", &State.ChatSpamUsePreset))
+                        State.Save();
+                }
+                if (SteppedSliderFloat("Spam Delay", &State.ChatSpamDelay, 2.f, 30.f, 0.5f, "%.1fs", ImGuiSliderFlags_NoInput))
+                    State.Save();
+            }
             if (((IsHost() && IsInGame()) || !State.SafeMode) && State.ChatSpamMode) ImGui::SameLine();
             if ((IsHost() || !State.SafeMode) && State.ChatSpamMode && ToggleButton("Spam by Everyone", &State.ChatSpamEveryone))
             {
@@ -612,7 +636,7 @@ namespace GameTab {
                 }
 
                 if (combinableIndices.size() >= 2 && ImGui::CollapsingHeader("Combine Presets")) {
-                    ImGui::Dummy(ImVec2(0, 2)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(0, 2) * State.dpiScale);
                     static std::vector<std::pair<const char*, bool>> combineList;
                     static std::vector<std::string> combineNamesCache;
                     static size_t lastCombinableCount = 0;
@@ -681,7 +705,7 @@ namespace GameTab {
 
         if (openAnticheat) {
             if (ToggleButton("Enable Anticheat (SMAC)", &State.Enable_SMAC)) State.Save();
-            ImGui::Dummy(ImVec2(0, 1)* State.dpiScale);
+            ImGui::Dummy(ImVec2(0, 1) * State.dpiScale);
             if (ImGui::CollapsingHeader("Action on Detection##smacoverride")) {
                 bool changed = false;
 
@@ -721,7 +745,7 @@ namespace GameTab {
                 overrides[catKey] = std::clamp(overrides[catKey], 0, (int)SMAC_PUNISHMENTS.size() - 1);
 
                 ImGui::SetNextItemWidth(150.0f * State.dpiScale);
-                CustomListBoxInt("Category", &selectedCategory, SMAC_CATEGORIES, 150.0f * State.dpiScale);
+                CustomListBoxInt("##category", &selectedCategory, SMAC_CATEGORIES, 150.0f * State.dpiScale, ImVec4(0, 0, 0, 0), 0, "Detection");
 
                 changed = changed || CustomListBoxInt(" ", &hostOverrides[catKey], SMAC_HOST_PUNISHMENTS, 85.0f * State.dpiScale);
                 ImGui::SameLine();
@@ -732,7 +756,7 @@ namespace GameTab {
                 ImGui::Text("Regular Override");
                 if (changed) State.Save();
             }
-            ImGui::Dummy(ImVec2(0, 2)* State.dpiScale);
+            ImGui::Dummy(ImVec2(0, 2) * State.dpiScale);
             if (ToggleButton("Add Cheaters to Blacklist", &State.SMAC_AddToBlacklist)) State.Save();
             ImGui::SameLine();
             if (ToggleButton("Punish Blacklist", &State.SMAC_PunishBlacklist)) State.Save();
@@ -843,13 +867,13 @@ namespace GameTab {
             ImGui::SameLine();
             if (ToggleButton("Abnormal Venting", &State.SMAC_CheckVent)) State.Save();
             ImGui::SameLine();
-           
+
             if (ToggleButton("Abnormal Chat", &State.SMAC_CheckChat)) State.Save();
 
             if (ToggleButton("Abnormal Task Completion", &State.SMAC_CheckTaskCompletion)) State.Save();
             ImGui::SameLine();
             if (ToggleButton("Abnormal Sabotages", &State.SMAC_CheckSabotage)) State.Save();
-            
+
             if (ToggleButton("Abnormal Friend Code", &State.SMAC_CheckFriendcode)) State.Save();
             ImGui::SameLine();
             if (ToggleButton("Platform Spoofing", &State.SMAC_CheckPlatformSpoof)) State.Save();
@@ -948,6 +972,24 @@ namespace GameTab {
         }
 
         if (openUtils) {
+            {
+                if (ToggleButton("Auto Level Farm", &State.AutoLevelFarmActive)) {
+                    if (!State.AutoLevelFarmActive)
+                        State.AutoLevelFarmPhase = Settings::LevelFarmAutoPhase::Idle;
+                    State.Save();
+                }
+                ImGui::SameLine();
+                {
+                    static bool autoStartFarmOnLaunch = AutoStartFarmEnabled();
+                    if (ToggleButton("Auto-start Level Farm 15s after launch", &autoStartFarmOnLaunch)) {
+                        SetAutoStartFarmEnabled(autoStartFarmOnLaunch);
+                    }
+                }
+                if (State.AutoLevelFarmActive) {
+                    ImGui::Text("%s", FarmStatusLine().c_str());
+                }
+                ImGui::Dummy(ImVec2(0, 1) * State.dpiScale);
+            }
             /*if (ToggleButton("Ignore Whitelisted Players [Exploits]", &State.Destruct_IgnoreWhitelist)) {
                 State.Save();
             }*/
@@ -958,9 +1000,29 @@ namespace GameTab {
             if (IsInLobby() && ToggleButton("Attempt to Crash Lobby", &State.CrashSpamReport)) {
                 State.Save();
             }
-
             if (ToggleButton("Make Players Spawn at Random Vents", &State.RandomSpawns)) {
                 State.Save();
+            }
+            if (ToggleButton("Auto Votekick Host", &State.AutoKickHostActive)) {
+                if (State.AutoKickHostActive) State.AutoVotekickEveryoneActive = false; // they share the same targeting engine, only one can drive it
+                State.Save();
+            }
+            ImGui::SameLine();
+            if (ToggleButton("Auto Votekick Everyone", &State.AutoVotekickEveryoneActive)) {
+                if (State.AutoVotekickEveryoneActive) State.AutoKickHostActive = false; // same reason, reversed
+                State.Save();
+            }
+            if (IsInGame()) {
+                if (AnimatedButton("Kick Host")) {
+                    KickHost();
+                }
+                ImGui::SameLine();
+            }
+            if (AnimatedButton("Votekick Everyone")) {
+                for (auto p : GetAllPlayerControl()) {
+                    if (p == nullptr || p == *Game::pLocalPlayer) continue;
+                    State.lobbyRpcQueue.push(new RpcVoteKick(p));
+                }
             }
 
             if (State.CrashSpamReport) ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 1.0f), ("When the game starts, the lobby is destroyed"));
@@ -1246,7 +1308,7 @@ namespace GameTab {
                         selfFC = convert_from_string((*Game::pLocalPlayer)->fields.FriendCode);
                     }
 
-                    if (!selfFC.empty() && friendCodeToTempBan == selfFC) { }
+                    if (!selfFC.empty() && friendCodeToTempBan == selfFC) {}
                     else {
                         int64_t totalSeconds = 0;
                         totalSeconds += static_cast<int64_t>(banDays) * 86400;
@@ -1332,220 +1394,220 @@ namespace GameTab {
         }
 
         if (openHistory) {
-            ImGui::Dummy(ImVec2(0, 3)* State.dpiScale);
+            ImGui::Dummy(ImVec2(0, 3) * State.dpiScale);
             if (ImGui::CollapsingHeader("Player History", ImGuiTreeNodeFlags_DefaultOpen)) {
                 ImGui::Text("Last 100 players:");
 
-            static std::string historySearchBuf = "";
-            ImGui::SetNextItemWidth(200);
-            InputString("##HistorySearch", &historySearchBuf);
-            ImGui::SameLine();
-            ImGui::TextDisabled("Search");
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Filter by name, friend code, or PUID");
+                static std::string historySearchBuf = "";
+                ImGui::SetNextItemWidth(200);
+                InputString("##HistorySearch", &historySearchBuf);
+                ImGui::SameLine();
+                ImGui::TextDisabled("Search");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Filter by name, friend code, or PUID");
 
-            static int selectedIndex = -1;
+                static int selectedIndex = -1;
 
-            static std::string lastSearchQuery = "";
-            if (historySearchBuf != lastSearchQuery) {
-                lastSearchQuery = historySearchBuf;
-                selectedIndex = -1;
-            }
-
-            std::vector<std::string> decoratedStorage;
-            decoratedStorage.reserve(State.PlayerHistory.size());
-            std::vector<const char*> names;
-            std::vector<int> filteredIndices;
-
-            names.reserve(State.PlayerHistory.size());
-            filteredIndices.reserve(State.PlayerHistory.size());
-
-            std::string searchQuery = historySearchBuf;
-            std::transform(searchQuery.begin(), searchQuery.end(), searchQuery.begin(), ::tolower);
-
-            for (int i = 0; i < (int)State.PlayerHistory.size(); ++i)
-            {
-                auto& p = State.PlayerHistory[i];
-                auto itf = State.platformFilters.find(p.Platform);
-                bool visible = (itf != State.platformFilters.end()) ? itf->second : true;
-                if (!visible) continue;
-
-                if (!searchQuery.empty()) {
-                    std::string lnick = p.Nick;
-                    std::transform(lnick.begin(), lnick.end(), lnick.begin(), ::tolower);
-                    std::string lfc = p.FriendCode;
-                    std::transform(lfc.begin(), lfc.end(), lfc.begin(), ::tolower);
-                    std::string lpuid = p.Puid;
-                    std::transform(lpuid.begin(), lpuid.end(), lpuid.begin(), ::tolower);
-
-                    if (lnick.find(searchQuery) == std::string::npos &&
-                        lfc.find(searchQuery) == std::string::npos &&
-                        lpuid.find(searchQuery) == std::string::npos)
-                        continue;
+                static std::string lastSearchQuery = "";
+                if (historySearchBuf != lastSearchQuery) {
+                    lastSearchQuery = historySearchBuf;
+                    selectedIndex = -1;
                 }
-                std::string decorated = p.Nick;
 
-                if (p.NameCheck) decorated = "[!] " + decorated;
-                bool inWL = std::find(State.WhitelistFriendCodes.begin(), State.WhitelistFriendCodes.end(), p.FriendCode) != State.WhitelistFriendCodes.end();
-                bool inBL = std::find(State.BlacklistFriendCodes.begin(), State.BlacklistFriendCodes.end(), p.FriendCode) != State.BlacklistFriendCodes.end();
-                if (inWL) decorated = "[+] " + decorated;
-                if (inBL) decorated = "[-] " + decorated;
+                std::vector<std::string> decoratedStorage;
+                decoratedStorage.reserve(State.PlayerHistory.size());
+                std::vector<const char*> names;
+                std::vector<int> filteredIndices;
 
-                decoratedStorage.push_back(std::move(decorated));
-                names.push_back(decoratedStorage.back().c_str());
-                filteredIndices.push_back(i);
-            }
+                names.reserve(State.PlayerHistory.size());
+                filteredIndices.reserve(State.PlayerHistory.size());
 
-            if (names.empty())
-            {
-                selectedIndex = -1;
-            }
-            else
-            {
-                if (selectedIndex >= (int)names.size()) selectedIndex = (int)names.size() - 1;
+                std::string searchQuery = historySearchBuf;
+                std::transform(searchQuery.begin(), searchQuery.end(), searchQuery.begin(), ::tolower);
 
-                ImGui::PushItemWidth(200);
-                if (ImGui::ListBox("##PlayerList", &selectedIndex, names.data(), (int)names.size(), 10))
+                for (int i = 0; i < (int)State.PlayerHistory.size(); ++i)
                 {
-                    if (selectedIndex < 0 || selectedIndex >= (int)filteredIndices.size()) selectedIndex = -1;
-                }
-                ImGui::PopItemWidth();
+                    auto& p = State.PlayerHistory[i];
+                    auto itf = State.platformFilters.find(p.Platform);
+                    bool visible = (itf != State.platformFilters.end()) ? itf->second : true;
+                    if (!visible) continue;
 
-                if (selectedIndex >= 0)
-                {
-                    int realIndex = filteredIndices[selectedIndex];
-                    auto& p = State.PlayerHistory[realIndex];
+                    if (!searchQuery.empty()) {
+                        std::string lnick = p.Nick;
+                        std::transform(lnick.begin(), lnick.end(), lnick.begin(), ::tolower);
+                        std::string lfc = p.FriendCode;
+                        std::transform(lfc.begin(), lfc.end(), lfc.begin(), ::tolower);
+                        std::string lpuid = p.Puid;
+                        std::transform(lpuid.begin(), lpuid.end(), lpuid.begin(), ::tolower);
 
-                    ImGui::SameLine();
-                    ImGui::BeginGroup();
-
-                    ImGui::Text("Is using Modified Client: %s", p.IsModded ? "Yes" : "No");
-                    if (p.IsModded && !p.ModClient.empty()) ImGui::Text("Client Name: %s", p.ModClient.c_str());
-                    ImGui::NewLine();
-                    ImGui::Text("Friend Code: %s", p.FriendCode.c_str());
-                    ImGui::Text("PUID: %s", p.Puid.c_str());
-                    ImGui::Text("Level: %d", p.Level);
-                    ImGui::Text("Platform: %s", p.Platform.c_str());
-                    ImGui::Text("Name-Checker: %s", p.NameCheck ? "Yes" : "None");
-                    ImGui::NewLine();
-
-                    if (AnimatedButton("Copy Info"))
-                    {
-                        std::string infoText = "Info of " + p.Nick + ":\n" +
-                            "Platform: " + p.Platform + "\n" +
-                            "Level: " + std::format("{}", p.Level) + "\n" +
-                            "PUID: " + p.Puid + "\n" +
-                            "Friend Code: " + p.FriendCode + "\n"
-                            "Is using Modified Client: " + (p.IsModded ? "Yes" : "No") + "\n" +
-                            (p.IsModded && !p.ModClient.empty() ? ("Client Name: " + p.ModClient + "\n") : "") +
-                            "On Name-Checker: " + (p.NameCheck ? "Yes" : "No");
-                        ClipboardHelper_PutClipboardString(convert_to_string(infoText), NULL);
+                        if (lnick.find(searchQuery) == std::string::npos &&
+                            lfc.find(searchQuery) == std::string::npos &&
+                            lpuid.find(searchQuery) == std::string::npos)
+                            continue;
                     }
+                    std::string decorated = p.Nick;
 
-                    if (AnimatedButton("Clear Player"))
-                    {
-                        State.RemovedPlayers.insert(p.FriendCode);
-                        State.PlayerHistory.erase(State.PlayerHistory.begin() + realIndex);
-                        State.Save();
-                        selectedIndex = -1;
-                    }
-
-                    ImGui::EndGroup();
-                    ImGui::Spacing();
-
+                    if (p.NameCheck) decorated = "[!] " + decorated;
                     bool inWL = std::find(State.WhitelistFriendCodes.begin(), State.WhitelistFriendCodes.end(), p.FriendCode) != State.WhitelistFriendCodes.end();
-                    std::string wLabel = inWL ? "Remove from Whitelist" : "Add to Whitelist";
-
-                    if (AnimatedButton(wLabel.c_str()))
-                    {
-                        if (inWL)
-                            RemoveFromWhitelist(p.FriendCode);
-                        else
-                        {
-                            AddToWhitelist(p.FriendCode);
-                            RemoveFromBlacklist(p.FriendCode);
-                        }
-                        State.Save();
-                        p;
-                    }
-
-                    ImGui::SameLine();
-
                     bool inBL = std::find(State.BlacklistFriendCodes.begin(), State.BlacklistFriendCodes.end(), p.FriendCode) != State.BlacklistFriendCodes.end();
-                    std::string bLabel = inBL ? "Remove from Blacklist" : "Add to Blacklist";
+                    if (inWL) decorated = "[+] " + decorated;
+                    if (inBL) decorated = "[-] " + decorated;
 
-                    if (AnimatedButton(bLabel.c_str()))
+                    decoratedStorage.push_back(std::move(decorated));
+                    names.push_back(decoratedStorage.back().c_str());
+                    filteredIndices.push_back(i);
+                }
+
+                if (names.empty())
+                {
+                    selectedIndex = -1;
+                }
+                else
+                {
+                    if (selectedIndex >= (int)names.size()) selectedIndex = (int)names.size() - 1;
+
+                    ImGui::PushItemWidth(200);
+                    if (ImGui::ListBox("##PlayerList", &selectedIndex, names.data(), (int)names.size(), 10))
                     {
-                        if (inBL)
-                            RemoveFromBlacklist(p.FriendCode);
-                        else
-                        {
-                            AddToBlacklist(p.FriendCode);
-                            RemoveFromWhitelist(p.FriendCode);
-                        }
-                        State.Save();
+                        if (selectedIndex < 0 || selectedIndex >= (int)filteredIndices.size()) selectedIndex = -1;
                     }
+                    ImGui::PopItemWidth();
 
-                    ImGui::SameLine();
-
-                    std::string lowName = p.Nick;
-                    std::transform(lowName.begin(), lowName.end(), lowName.begin(), ::tolower);
-                    std::string ncLabel = p.NameCheck ? "Remove from Name-Checker" : "Add to Name-Checker";
-
-                    if (AnimatedButton(ncLabel.c_str()))
+                    if (selectedIndex >= 0)
                     {
-                        if (p.NameCheck)
+                        int realIndex = filteredIndices[selectedIndex];
+                        auto& p = State.PlayerHistory[realIndex];
+
+                        ImGui::SameLine();
+                        ImGui::BeginGroup();
+
+                        ImGui::Text("Is using Modified Client: %s", p.IsModded ? "Yes" : "No");
+                        if (p.IsModded && !p.ModClient.empty()) ImGui::Text("Client Name: %s", p.ModClient.c_str());
+                        ImGui::NewLine();
+                        ImGui::Text("Friend Code: %s", p.FriendCode.c_str());
+                        ImGui::Text("PUID: %s", p.Puid.c_str());
+                        ImGui::Text("Level: %d", p.Level);
+                        ImGui::Text("Platform: %s", p.Platform.c_str());
+                        ImGui::Text("Name-Checker: %s", p.NameCheck ? "Yes" : "None");
+                        ImGui::NewLine();
+
+                        if (AnimatedButton("Copy Info"))
                         {
-                            State.LockedNames.erase(std::remove(State.LockedNames.begin(), State.LockedNames.end(), lowName), State.LockedNames.end());
-                            p.NameCheck = false;
+                            std::string infoText = "Info of " + p.Nick + ":\n" +
+                                "Platform: " + p.Platform + "\n" +
+                                "Level: " + std::format("{}", p.Level) + "\n" +
+                                "PUID: " + p.Puid + "\n" +
+                                "Friend Code: " + p.FriendCode + "\n"
+                                "Is using Modified Client: " + (p.IsModded ? "Yes" : "No") + "\n" +
+                                (p.IsModded && !p.ModClient.empty() ? ("Client Name: " + p.ModClient + "\n") : "") +
+                                "On Name-Checker: " + (p.NameCheck ? "Yes" : "No");
+                            ClipboardHelper_PutClipboardString(convert_to_string(infoText), NULL);
                         }
-                        else
+
+                        if (AnimatedButton("Clear Player"))
                         {
-                            State.LockedNames.push_back(lowName);
-                            p.NameCheck = true;
+                            State.RemovedPlayers.insert(p.FriendCode);
+                            State.PlayerHistory.erase(State.PlayerHistory.begin() + realIndex);
+                            State.Save();
+                            selectedIndex = -1;
                         }
-                        for (auto& rp : State.PlayerHistory) {
-                            std::string lc = rp.Nick;
-                            std::transform(lc.begin(), lc.end(), lc.begin(), ::tolower);
-                            rp.NameCheck = (std::find(State.LockedNames.begin(), State.LockedNames.end(), lc) != State.LockedNames.end());
+
+                        ImGui::EndGroup();
+                        ImGui::Spacing();
+
+                        bool inWL = std::find(State.WhitelistFriendCodes.begin(), State.WhitelistFriendCodes.end(), p.FriendCode) != State.WhitelistFriendCodes.end();
+                        std::string wLabel = inWL ? "Remove from Whitelist" : "Add to Whitelist";
+
+                        if (AnimatedButton(wLabel.c_str()))
+                        {
+                            if (inWL)
+                                RemoveFromWhitelist(p.FriendCode);
+                            else
+                            {
+                                AddToWhitelist(p.FriendCode);
+                                RemoveFromBlacklist(p.FriendCode);
+                            }
+                            State.Save();
+                            p;
                         }
-                        State.Save();
+
+                        ImGui::SameLine();
+
+                        bool inBL = std::find(State.BlacklistFriendCodes.begin(), State.BlacklistFriendCodes.end(), p.FriendCode) != State.BlacklistFriendCodes.end();
+                        std::string bLabel = inBL ? "Remove from Blacklist" : "Add to Blacklist";
+
+                        if (AnimatedButton(bLabel.c_str()))
+                        {
+                            if (inBL)
+                                RemoveFromBlacklist(p.FriendCode);
+                            else
+                            {
+                                AddToBlacklist(p.FriendCode);
+                                RemoveFromWhitelist(p.FriendCode);
+                            }
+                            State.Save();
+                        }
+
+                        ImGui::SameLine();
+
+                        std::string lowName = p.Nick;
+                        std::transform(lowName.begin(), lowName.end(), lowName.begin(), ::tolower);
+                        std::string ncLabel = p.NameCheck ? "Remove from Name-Checker" : "Add to Name-Checker";
+
+                        if (AnimatedButton(ncLabel.c_str()))
+                        {
+                            if (p.NameCheck)
+                            {
+                                State.LockedNames.erase(std::remove(State.LockedNames.begin(), State.LockedNames.end(), lowName), State.LockedNames.end());
+                                p.NameCheck = false;
+                            }
+                            else
+                            {
+                                State.LockedNames.push_back(lowName);
+                                p.NameCheck = true;
+                            }
+                            for (auto& rp : State.PlayerHistory) {
+                                std::string lc = rp.Nick;
+                                std::transform(lc.begin(), lc.end(), lc.begin(), ::tolower);
+                                rp.NameCheck = (std::find(State.LockedNames.begin(), State.LockedNames.end(), lc) != State.LockedNames.end());
+                            }
+                            State.Save();
+                        }
                     }
                 }
-            }
 
-            ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
+                ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
+                ImGui::Separator();
+                ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
 
-            if (ImGui::Button("Clear History"))
-            {
-                for (auto& pp : State.PlayerHistory) State.RemovedPlayers.insert(pp.FriendCode);
-                State.PlayerHistory.clear();
-                selectedIndex = -1;
-                State.Save();
-            }
-            ImGui::SameLine(0, 20);
-            if (ImGui::Button("Update Player History"))
-            {
-                bool changed = false;
-                for (auto pctrl : GetAllPlayerControl())
+                if (ImGui::Button("Clear History"))
                 {
-                    if (!pctrl || pctrl == *Game::pLocalPlayer) continue;
-                    auto data = GetPlayerData(pctrl);
-                    if (!data || data->fields.Disconnected) continue;
+                    for (auto& pp : State.PlayerHistory) State.RemovedPlayers.insert(pp.FriendCode);
+                    State.PlayerHistory.clear();
+                    selectedIndex = -1;
+                    State.Save();
+                }
+                ImGui::SameLine(0, 20);
+                if (ImGui::Button("Update Player History"))
+                {
+                    bool changed = false;
+                    for (auto pctrl : GetAllPlayerControl())
+                    {
+                        if (!pctrl || pctrl == *Game::pLocalPlayer) continue;
+                        auto data = GetPlayerData(pctrl);
+                        if (!data || data->fields.Disconnected) continue;
 
-                    std::string fc = convert_from_string(data->fields.FriendCode);
-                    std::string name = strToLower(RemoveHtmlTags(convert_from_string(GetPlayerOutfit(data)->fields.PlayerName)));
-                    std::string puid = convert_from_string(data->fields.Puid);
-                    int level = data->fields.PlayerLevel + 1;
+                        std::string fc = convert_from_string(data->fields.FriendCode);
+                        std::string name = strToLower(RemoveHtmlTags(convert_from_string(GetPlayerOutfit(data)->fields.PlayerName)));
+                        std::string puid = convert_from_string(data->fields.Puid);
+                        int level = data->fields.PlayerLevel + 1;
 
-                    if (fc.empty() || name.empty() || level <= 0) continue;
-                    if (State.RemovedPlayers.count(fc)) State.RemovedPlayers.erase(fc);
+                        if (fc.empty() || name.empty() || level <= 0) continue;
+                        if (State.RemovedPlayers.count(fc)) State.RemovedPlayers.erase(fc);
 
-                    bool exists = false;
-                    for (auto& rp : State.PlayerHistory) if (rp.FriendCode == fc) { exists = true; break; }
-                    if (exists) continue;
+                        bool exists = false;
+                        for (auto& rp : State.PlayerHistory) if (rp.FriendCode == fc) { exists = true; break; }
+                        if (exists) continue;
 
                     std::string platform = "Unknown (Unknown)";
                     auto client = app::InnerNetClient_GetClientFromCharacter((InnerNetClient*)(*Game::pAmongUsClient), pctrl, NULL);
@@ -1553,47 +1615,47 @@ namespace GameTab {
                         platform = GetPlatformName(client->fields.PlatformData->fields.Platform, true);
                     }
 
-                    std::string lcname = name;
-                    std::transform(lcname.begin(), lcname.end(), lcname.begin(), ::tolower);
-                    bool nameCheck = (std::find(State.LockedNames.begin(), State.LockedNames.end(), lcname) != State.LockedNames.end());
+                        std::string lcname = name;
+                        std::transform(lcname.begin(), lcname.end(), lcname.begin(), ::tolower);
+                        bool nameCheck = (std::find(State.LockedNames.begin(), State.LockedNames.end(), lcname) != State.LockedNames.end());
 
-                    bool isCheater = false;
-                    std::string cheatName = "";
-                    int pid = data->fields.PlayerId;
-                    auto modIt = State.modUsers.find(pid);
-                    if (modIt != State.modUsers.end()) {
-                        std::string modVersionDisplay = modIt->second[1].empty() ? "" : " " + modIt->second[1];
-                        cheatName = RemoveHtmlTags(modIt->second[0] + modVersionDisplay);
-                        isCheater = true;
+                        bool isCheater = false;
+                        std::string cheatName = "";
+                        int pid = data->fields.PlayerId;
+                        auto modIt = State.modUsers.find(pid);
+                        if (modIt != State.modUsers.end()) {
+                            std::string modVersionDisplay = modIt->second[1].empty() ? "" : " " + modIt->second[1];
+                            cheatName = RemoveHtmlTags(modIt->second[0] + modVersionDisplay);
+                            isCheater = true;
+                        }
+
+                        if (State.PlayerHistory.size() >= 100)
+                            State.PlayerHistory.pop_front();
+
+                        State.PlayerHistory.push_back({ name, fc, puid, level, platform, nameCheck, isCheater, cheatName });
+                        changed = true;
+                    }
+                    if (changed) State.Save();
+                }
+
+                ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
+
+                if (ImGui::CollapsingHeader("Platform Filters"))
+                {
+                    ImGui::Columns(2, NULL, false);
+
+                    for (size_t i = 0; i < PLATFORM_FILTERS.size(); i++)
+                    {
+                        ToggleButton(PLATFORM_FILTERS[i].c_str(), &State.platformFilters[PLATFORM_FILTERS[i]]);
+
+                        if (i == (PLATFORM_FILTERS.size() + 1) / 2 - 1)
+                            ImGui::NextColumn();
                     }
 
-                    if (State.PlayerHistory.size() >= 100)
-                        State.PlayerHistory.pop_front();
-
-                    State.PlayerHistory.push_back({ name, fc, puid, level, platform, nameCheck, isCheater, cheatName });
-                    changed = true;
-                }
-                if (changed) State.Save();
-            }
-
-            ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
-
-            if (ImGui::CollapsingHeader("Platform Filters"))
-            {
-                ImGui::Columns(2, NULL, false);
-
-                for (size_t i = 0; i < PLATFORM_FILTERS.size(); i++)
-                {
-                    ToggleButton(PLATFORM_FILTERS[i].c_str(), &State.platformFilters[PLATFORM_FILTERS[i]]);
-
-                    if (i == (PLATFORM_FILTERS.size() + 1) / 2 - 1)
-                        ImGui::NextColumn();
+                    ImGui::Columns(1);
                 }
 
-                ImGui::Columns(1);
-            }
-
-            ImGui::Dummy(ImVec2(5, 5)* State.dpiScale);
+                ImGui::Dummy(ImVec2(5, 5) * State.dpiScale);
             }
 
             if (ImGui::CollapsingHeader("Lobby History", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1732,26 +1794,26 @@ namespace GameTab {
                     ImGui::Text("Detective Chance: %d%", options.GetRoleOptions().GetChancePerGame(RoleTypes__Enum::Detective));
                     ImGui::Text("Detective Suspect Limit: %.2f", options.GetFloat(app::FloatOptionNames__Enum::DetectiveSuspectLimit, 1.0F));
 
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
                     ImGui::Separator();
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
 
                     ImGui::Text("Max Guardian Angels: %d", roleRates.GetRoleCount(app::RoleTypes__Enum::GuardianAngel));
                     ImGui::Text("Guardian Angel Chance: %d%", options.GetRoleOptions().GetChancePerGame(RoleTypes__Enum::GuardianAngel));
                     ImGui::Text("Guardian Angel Protect Cooldown: %.2f s", options.GetFloat(app::FloatOptionNames__Enum::GuardianAngelCooldown, 1.0F));
                     ImGui::Text("Guardian Angel Protection Duration: %.2f s", options.GetFloat(app::FloatOptionNames__Enum::ProtectionDurationSeconds, 1.0F));
 
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
                     ImGui::Separator();
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
 
                     ImGui::Text("Max Influencers: %d", roleRates.GetRoleCount(app::RoleTypes__Enum::SpiritGuide));
                     ImGui::Text("Influencer Chance: %d%", options.GetRoleOptions().GetChancePerGame(RoleTypes__Enum::SpiritGuide));
                     ImGui::Text("Influencer Message Cooldown: %.2f s", options.GetFloat(app::FloatOptionNames__Enum::SpiritGuideCooldownSeconds, 1.0F));
 
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
                     ImGui::Separator();
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
 
                     ImGui::Text("Max Shapeshifters: %d", roleRates.GetRoleCount(app::RoleTypes__Enum::Shapeshifter));
                     ImGui::Text("Shapeshifter Chance: %d%", options.GetRoleOptions().GetChancePerGame(RoleTypes__Enum::Shapeshifter));
@@ -1803,9 +1865,9 @@ namespace GameTab {
                     ImGui::Text("Final Hiding Time: %.2f s", options.GetFloat(app::FloatOptionNames__Enum::FinalEscapeTime, 1.0F));
                     ImGui::Text("Final Seeker Speed: %.2f s", options.GetFloat(app::FloatOptionNames__Enum::SeekerFinalSpeed, 1.0F));
 
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
                     ImGui::Separator();
-                    ImGui::Dummy(ImVec2(3, 3)* State.dpiScale);
+                    ImGui::Dummy(ImVec2(3, 3) * State.dpiScale);
 
                     ImGui::Text("Hider Flashlight Size: % .2fx", options.GetFloat(app::FloatOptionNames__Enum::CrewmateFlashlightSize, 1.0F));
                     ImGui::Text("Seeker Flashlight Size: % .2fx", options.GetFloat(app::FloatOptionNames__Enum::ImpostorFlashlightSize, 1.0F));

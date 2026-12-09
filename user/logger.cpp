@@ -18,10 +18,28 @@ void SickoLogger::Create()
 	std::filesystem::remove(logPath, errCode);
 
 	this->filePath = logPath;
+
+	std::lock_guard<std::mutex> lock(this->fileMutex);
+	if (this->file.is_open()) this->file.close();
+	this->file.open(logPath, std::ios_base::app);
+}
+
+// Debug lines that are still written while Quiet is on (see SickoLogger::Quiet).
+static bool KeepWhenQuiet(std::string_view m)
+{
+	static const char* const keys[] = {
+		"fail", "Fail", "never", "lost", "SCENEMSG", "RELINK", "isconnect", "kick", "Kick", "xception", "timed out", "Timeout",
+		"PIPELINE", "FASTSTATE", "GRANT", "POOL", "CALC", "TUNE", "SWITCH", "switched", "FastDrain: reset", "stuck", "not intercepted"
+	};
+	for (const char* k : keys)
+		if (m.find(k) != std::string_view::npos) return true;
+	return false;
 }
 
 void SickoLogger::Write(std::string_view verbosity, std::string_view source, std::string_view message, bool write)
 {
+	if (this->Quiet && verbosity == "DEBUG" && !KeepWhenQuiet(message)) return;
+
 	std::stringstream ss;
 	// FIXME: std::chrono::current_zone requires Windows 10 version 1903/19H1 or later.
 	// ss << std::format("[{:%EX}]", std::chrono::zoned_time(std::chrono::current_zone(), std::chrono::system_clock::now()));
@@ -38,9 +56,10 @@ void SickoLogger::Write(std::string_view verbosity, std::string_view source, std
 	std::cout << ss.str();
 
 	if (write) {
-		std::ofstream file(this->filePath, std::ios_base::app);
-		file << ss.str();
-		file.close();
+		std::lock_guard<std::mutex> lock(this->fileMutex);
+		if (!this->file.is_open()) this->file.open(this->filePath, std::ios_base::app);
+		this->file << ss.str();
+		this->file.flush();
 	}
 }
 

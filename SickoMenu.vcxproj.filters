@@ -331,6 +331,9 @@
     <ClCompile Include="hooks\PlayerBanData.cpp">
       <Filter>hooks</Filter>
     </ClCompile>
+    <ClCompile Include="shields.cpp">
+      <Filter>user</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="appdata\il2cpp-api-functions.h">
@@ -520,6 +523,9 @@
       <Filter>gui\tabs</Filter>
     </ClInclude>
     <ClInclude Include="user\state.hpp">
+      <Filter>user</Filter>
+    </ClInclude>
+    <ClInclude Include="shields.h">
       <Filter>user</Filter>
     </ClInclude>
   </ItemGroup>

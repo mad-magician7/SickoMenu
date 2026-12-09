@@ -314,7 +314,7 @@ namespace SelfTab {
             if (ToggleButton("Scroll to Zoom / Shift + Scroll to Change Freecam Speed", &State.EnableZoom_ScrollZoom)) {
                 State.Save();
             }
-            
+
             if (ToggleButton("Smooth Zoom", &State.EnableZoom_SmoothZoom)) {
                 State.Save();
             }
@@ -661,7 +661,7 @@ namespace SelfTab {
             if (ToggleButton("Better Lobby Code Input", &State.BetterLobbyCodeInput)) {
                 State.Save();
             }
-            
+
             if (ToggleButton("Better Message Sounds", &State.BetterMessageSounds)) {
                 State.Save();
             }
@@ -674,7 +674,7 @@ namespace SelfTab {
                 State.Save();
             }
             ImGui::SameLine();
-            if (ToggleButton("Auto-Rejoin on Votekick", &State.AutoRejoinOnKick)) {
+            if (ToggleButton("Show Votekick Notifications", &State.ShowVotekickNotifications)) {
                 State.Save();
             }
 
@@ -1054,7 +1054,7 @@ namespace SelfTab {
                 }
             }
 
-            ImGui::Dummy(ImVec2(4, 4)* State.dpiScale);
+            ImGui::Dummy(ImVec2(4, 4) * State.dpiScale);
 
             if (!State.SafeMode && ImGui::CollapsingHeader("Cycler Name Options")) {
                 if (CustomListBoxInt("Cycler Name Generation", &State.cyclerNameGeneration, NAMEGENERATION, 75 * State.dpiScale)) {
@@ -1191,7 +1191,7 @@ namespace SelfTab {
                     }
                 }
             }
-            ImGui::Dummy(ImVec2(4, 2)* State.dpiScale);
+            ImGui::Dummy(ImVec2(4, 2) * State.dpiScale);
             bool isPresetDeleted = false;
             if (ImGui::CollapsingHeader("Cosmetic Presets", ImGuiTreeNodeFlags_DefaultOpen)) {
                 ImGui::Dummy(ImVec2(4, 2) * State.dpiScale);
