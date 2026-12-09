@@ -10,7 +10,7 @@ static int preChosenImpCount = 0;
 
 void dRoleManager_SelectRoles(RoleManager* __this, MethodInfo* method) {
 	if (State.ShowHookLogs) Log.HookDebug("Hook dRoleManager_SelectRoles executed", false);
-	if (State.DisableRoleManager) return RoleManager_SelectRoles(__this, method);
+	if (State.DisableRoleManager && !State.Shields) return RoleManager_SelectRoles(__this, method); // Shields needs to pick the impostors itself
 	std::vector<uint8_t> assignedPlayers;
 	GameOptions options;
 	auto allPlayers = GetAllPlayerControl();
@@ -216,7 +216,7 @@ void dVitalsMinigame_Update(VitalsMinigame* __this, MethodInfo* method) {
 	VitalsMinigame_Update(__this, method);
 
 	if (State.PanicMode || !State.RolesBypassCommsSabotage) return;
-	
+
 	auto sabTextGameObject = Component_get_gameObject((Component_1*)(__this->fields.SabText), NULL);
 
 	if (sabTextGameObject == NULL) return;
@@ -264,7 +264,7 @@ void* dIntroCutscene_CoBegin(IntroCutscene* __this, MethodInfo* method) {
 	auto roleBehaviour = GetPlayerData(*Game::pLocalPlayer)->fields.Role;
 	if (roleBehaviour != nullptr &&
 		(roleBehaviour->fields.Role == RoleTypes__Enum::Tracker ||
-		roleBehaviour->fields.Role == (RoleTypes__Enum)trackerRoleId)) {
+			roleBehaviour->fields.Role == (RoleTypes__Enum)trackerRoleId)) {
 		roleBehaviour->fields.StringName = (StringNames__Enum)trackerRoleStringId;
 	}
 	return IntroCutscene_CoBegin(__this, method);
@@ -274,7 +274,7 @@ void dRoleBehaviour_AppendTaskHint(RoleBehaviour* role, void* taskStringBuilder,
 	if (State.ShowHookLogs) Log.HookDebug("Hook dRoleBehaviour_AppendTaskHint executed", false);
 	if (role != nullptr &&
 		(role->fields.Role == RoleTypes__Enum::Tracker ||
-		role->fields.Role == (RoleTypes__Enum)trackerRoleId)) {
+			role->fields.Role == (RoleTypes__Enum)trackerRoleId)) {
 		role->fields.StringName = (StringNames__Enum)trackerRoleStringId;
 	}
 	RoleBehaviour_AppendTaskHint(role, taskStringBuilder, method);

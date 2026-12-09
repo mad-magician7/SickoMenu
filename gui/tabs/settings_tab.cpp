@@ -660,6 +660,8 @@ namespace SettingsTab {
 
 			SteppedSliderFloat("Dark Map", &State.DarkMapLevel, 0.f, 0.85f, 0.01f, "%.2f", ImGuiSliderFlags_NoInput);
 			if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+			SteppedSliderFloat("Dark Menu", &State.DarkMenuLevel, 0.f, 0.85f, 0.01f, "%.2f", ImGuiSliderFlags_NoInput);
+			if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
 
 			if (State.CustomGameTheme) {
 				if (ImGui::ColorEdit3("Background Color", (float*)&State.GameBgColor, ImGuiColorEditFlags__OptionsDefault | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_AlphaPreview)) {

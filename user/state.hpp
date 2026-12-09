@@ -372,6 +372,7 @@ public:
     bool ServerSideCustomName = false;
     bool NoAbilityCD = false;
     bool DarkMode = false;
+    float DarkMenuLevel = 0.f; // 0 = normal, 0.85 = darkest: a black layer over the main menu / create game / find game screens (starry and clean themes too)
     float DarkMapLevel = 0.f; // 0 = normal map, 0.85 = darkest: multiplies the colour of every map sprite by (1 - level)
     bool SeeVanishedPlayers = false;
     bool CycleInMeeting = true;

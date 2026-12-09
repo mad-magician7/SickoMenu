@@ -445,7 +445,7 @@ namespace HostTab {
                     ImGui::EndChild();
                 }
                 if (IsInLobby()) ImGui::SameLine();
-                ImGui::BeginChild("host#actions", ImVec2(IsInGame() ? 490.f : 290.f, 0.f) * State.dpiScale, true, ImGuiWindowFlags_NoBackground);
+                ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, (std::max)(ImGui::GetStyle().GrabMinSize, 80.f * State.dpiScale)); ImGui::BeginChild("host#actions", ImVec2(0.f, 0.f), true, ImGuiWindowFlags_NoBackground); ImGui::PopStyleVar();   // this is the panel with the scroll bar: it takes the room that is left, so the bar is not pushed out of the window
 
                 if (!State.DisableRoleManager && IsInLobby()) {
                     if (ToggleButton("Custom Impostor Amount", &State.CustomImpostorAmount))
@@ -582,8 +582,11 @@ namespace HostTab {
                         if (ImGui::InputFloat("Round Length (s)##Shields", &State.AutoEndTimer, 1.f, 10.f, "%.0f")) State.AutoEndTimer = (std::max)(State.AutoEndTimer, 1.f);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
-                        if (ImGui::InputFloat("Drain Length (s)##Shields", &State.ShieldsDrainTimer, 1.f, 10.f, "%.0f")) State.ShieldsDrainTimer = std::clamp(State.ShieldsDrainTimer, 30.f, 600.f);
-                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                        ImGui::InputFloat("Drain Length (s)##Shields", &State.ShieldsDrainTimer, 1.f, 10.f, "%.0f");
+                        if (ImGui::IsItemDeactivatedAfterEdit()) {   // clamped when the edit is over: clamping every keystroke turned a typed 45 into 30 + 5
+                            State.ShieldsDrainTimer = std::clamp(State.ShieldsDrainTimer, 30.f, 600.f);
+                            State.Save();
+                        }
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("Protect Delay (ms)##Shields", &State.ShieldsProtectDelayMs)) State.ShieldsProtectDelayMs = std::clamp(State.ShieldsProtectDelayMs, 10, 1000);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();

@@ -4,6 +4,12 @@
 #include "toasts.hpp"
 #include "utility.h"
 #include "game.h"
+#include "shields.h"
+#include <unordered_map>
+#include <unordered_set>
+#include <chrono>
+#include <cmath>
+#include <algorithm>
 
 static std::string strToLower(std::string str) {
     std::string new_str = "";
@@ -101,8 +107,102 @@ void ChangeFriendsListButtonColors(FriendsListButton* friendsListButton, Color c
     SetHoverStateBasedColors(buttonTransform, col, false);
 }
 
+// ---- Dark Map -------------------------------------------------------------------------------------------------------------
+// The Dark Game Theme only recolours HUD sprites and chat, the map itself stays as bright as ever. This multiplies the colour of every
+// SpriteRenderer under the ship / lobby by (1 - State.DarkMapLevel). Players, their names and the HUD are not children of the map,
+// so they keep their normal brightness and stand out against the darker floor. The original colours are remembered, so lowering the
+// slider (or setting it to 0) brings the map back exactly as it was.
+static std::unordered_map<SpriteRenderer*, Color> s_mapOrig;   // renderer -> colour the game gave it
+static std::unordered_set<Renderer*> s_meshDone;                // MeshRenderers that already got the tint (their material colour is white by default, nothing to remember)
+static Component_1* s_mapOwner = NULL;                          // the ShipStatus / LobbyBehaviour the tint belongs to
+static float s_mapAppliedLevel = 0.f;                           // level currently on the map
+static int s_mapSettleFrames = 0;                               // frames to wait after a map appears (it is still being built)
+static std::chrono::steady_clock::time_point s_mapLastScan = std::chrono::steady_clock::now();
+
+// Parts of the map that are drawn by MeshRenderers have no SpriteRenderer.color. Their material colour is (1, 1, 1, 1) by default, so darkening
+// them is just setting the material colour to (m, m, m, 1) with m = 1 - level; level 0 puts it back to white.
+static void ApplyMeshTint(GameObject* root, float level, bool onlyNew) {
+    static std::string meshRendererTypeName = translate_type_name("UnityEngine.MeshRenderer, UnityEngine.CoreModule");
+    Type* meshRendererType = app::Type_GetType(convert_to_string(meshRendererTypeName), NULL);
+    if (meshRendererType == NULL) return;
+    Object_1__Array* arr = (Object_1__Array*)GameObject_GetComponentsInChildren(root, meshRendererType, true, NULL);
+    if (arr == NULL) return;
+    const float m = 1.f - level;
+    for (il2cpp_array_size_t i = 0; i < arr->max_length; ++i) {
+        Renderer* r = (Renderer*)arr->vector[i];
+        if (r == NULL || !Object_1_IsNotNull((Object_1*)r)) continue;
+        if (onlyNew && s_meshDone.count(r) != 0) continue;
+        void* mat = Renderer_get_material(r, NULL);   // the renderer's own instance of the material (a UnityEngine.Material*; void* because this project has no complete Material type)
+        if (mat == NULL) continue;
+        Material_set_color(mat, Color(m, m, m, 1.f), NULL);
+        s_meshDone.insert(r);
+    }
+}
+
+static void ApplyMapTint(Component_1* owner, float level, bool onlyNew) {
+    GameObject* root = Component_get_gameObject(owner, NULL);
+    if (root == NULL) return;
+    ApplyMeshTint(root, level, onlyNew);
+    static std::string spriteRendererTypeName = translate_type_name("UnityEngine.SpriteRenderer, UnityEngine.CoreModule");
+    Type* spriteRendererType = app::Type_GetType(convert_to_string(spriteRendererTypeName), NULL);
+    if (spriteRendererType == NULL) return;
+    Object_1__Array* arr = (Object_1__Array*)GameObject_GetComponentsInChildren(root, spriteRendererType, true, NULL);
+    if (arr == NULL) return;
+    const float mul = 1.f - level;
+    for (il2cpp_array_size_t i = 0; i < arr->max_length; ++i) {
+        SpriteRenderer* sr = (SpriteRenderer*)arr->vector[i];
+        if (sr == NULL || !Object_1_IsNotNull((Object_1*)sr)) continue;
+        auto it = s_mapOrig.find(sr);
+        if (it == s_mapOrig.end())
+            it = s_mapOrig.emplace(sr, SpriteRenderer_get_color(sr, NULL)).first;
+        else if (onlyNew) continue;
+        const Color o = it->second;
+        SpriteRenderer_set_color(sr, Color(o.r * mul, o.g * mul, o.b * mul, o.a), NULL);
+    }
+    s_mapAppliedLevel = level;
+}
+
+static void MapDarknessTick() {
+    try {
+        const float want = State.PanicMode ? 0.f : (std::min)((std::max)(State.DarkMapLevel, 0.f), 0.85f);
+
+        Component_1* owner = NULL;
+        if (Object_1_IsNotNull((Object_1*)*Game::pShipStatus)) owner = (Component_1*)*Game::pShipStatus;
+        else if (Object_1_IsNotNull((Object_1*)*Game::pLobbyBehaviour)) owner = (Component_1*)*Game::pLobbyBehaviour;
+
+        if (owner != s_mapOwner) {
+            // A different map (or none): the old sprites are gone, forget them without touching them.
+            s_mapOrig.clear();
+            s_meshDone.clear();
+            s_mapOwner = owner;
+            s_mapAppliedLevel = 0.f;
+            s_mapSettleFrames = 45;
+        }
+        if (owner == NULL) return;
+        if (s_mapSettleFrames > 0) { s_mapSettleFrames--; return; }
+
+        if (std::fabs(want - s_mapAppliedLevel) > 0.004f) {
+            ApplyMapTint(owner, want, false);                  // slider moved / map just built
+            s_mapLastScan = std::chrono::steady_clock::now();
+        }
+        else if (want > 0.f && std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - s_mapLastScan).count() >= 4) {
+            ApplyMapTint(owner, want, true);                   // sprites the map created later (only new ones)
+            s_mapLastScan = std::chrono::steady_clock::now();
+        }
+        if (want <= 0.f && s_mapAppliedLevel <= 0.f && (!s_mapOrig.empty() || !s_meshDone.empty())) { s_mapOrig.clear(); s_meshDone.clear(); }
+    }
+    catch (...) {
+        // a destroyed object slipped through - start over on the next map
+        s_mapOrig.clear();
+        s_meshDone.clear();
+        s_mapOwner = NULL;
+        s_mapAppliedLevel = 0.f;
+    }
+}
+
 void dHudManager_Update(HudManager* __this, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dHudManager_Update executed", false);
+    MapDarknessTick();
     try {
         static bool bChatAlwaysActivePrevious = false;
         if (bChatAlwaysActivePrevious != State.ChatAlwaysActive)
@@ -171,7 +271,7 @@ void dHudManager_Update(HudManager* __this, MethodInfo* method) {
 
                 static std::string spriteRendererTypeName = translate_type_name("UnityEngine.SpriteRenderer, UnityEngine.CoreModule");
                 Type* spriteRendererType = app::Type_GetType(convert_to_string(spriteRendererTypeName), NULL);
-                
+
                 auto clonedSprite = (SpriteRenderer*)GameObject_GetComponent(clonedFullScreen, spriteRendererType, NULL);\
                 float alpha = State.PanicMode ? 0.f : State.DarkOverlayAlpha;
                 Color col = Color(0.f, 0.f, 0.f, alpha);
@@ -539,11 +639,12 @@ void* dIntroCutscene_ShowRole(IntroCutscene* __this, MethodInfo* method) {
 void dEndGameManager_ShowButtons(EndGameManager* __this, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dEndGameManager_ShowButtons executed", false);
     EndGameManager_ShowButtons(__this, method);
-    if (!State.PanicMode && State.AutoRejoin)
+    if (!State.PanicMode && (State.AutoRejoin || (State.Shields && IsHost())))   // Shields: the host goes straight back to the lobby after every round
         EndGameNavigation_NextGame(__this->fields.Navigation, NULL);
 }
 
 void* dShhhBehaviour_PlayAnimation(ShhhBehaviour* __this, MethodInfo* method) {
+    Shields::OnIntroScreen();
     if (State.ShowHookLogs) Log.HookDebug("Hook dShhhBehaviour_Update executed", false);
     if (!State.PanicMode) {
         if (State.confuser && State.confuseOnStart) {
@@ -587,7 +688,7 @@ void* dShhhBehaviour_PlayAnimation(ShhhBehaviour* __this, MethodInfo* method) {
             if (!State.SafeMode) State.rpcQueue.push(new RpcSetRole(*Game::pLocalPlayer, (RoleTypes__Enum)State.FakeRole));
         }
 
-        if (State.DisableShushAnimation) {
+        if (State.DisableShushAnimation || (State.Shields && IsHost())) {
             auto shhhEmblemObject = app::Component_get_gameObject((Component_1*)Game::HudManager.GetInstance()->fields.shhhEmblem, NULL);
             if (shhhEmblemObject != NULL) {
                 GameObject_SetActive(shhhEmblemObject, false, NULL);

@@ -128,6 +128,7 @@ void Settings::Load() {
         // JSON_TRYGET("NoAbilityCD", this->NoAbilityCD);
         JSON_TRYGET("DarkMode", this->DarkMode);
         JSON_TRYGET("DarkMapLevel", this->DarkMapLevel);
+        JSON_TRYGET("DarkMenuLevel", this->DarkMenuLevel);
         JSON_TRYGET("CustomGameTheme", this->CustomGameTheme);
         JSON_TRYGET("GameTextColor_R", this->GameTextColor.x);
         JSON_TRYGET("GameTextColor_G", this->GameTextColor.y);
@@ -900,6 +901,7 @@ void Settings::Save() {
                 // { "NoAbilityCD", this->NoAbilityCD },
                 { "DarkMode", this->DarkMode },
                 { "DarkMapLevel", this->DarkMapLevel },
+                { "DarkMenuLevel", this->DarkMenuLevel },
                 { "CustomGameTheme", this->CustomGameTheme },
                 { "GameTextColor_R", this->GameTextColor.x },
                 { "GameTextColor_G", this->GameTextColor.y },

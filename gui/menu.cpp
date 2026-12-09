@@ -63,6 +63,7 @@ namespace Menu {
 			{"Show More Stars", "Customization"}, {"Starry Create Game Menu", "Customization"},
 			{"Starry Find Game Menu", "Customization"},
 			{"Dark Game Theme", "Customization"},
+			{"Dark Map", "Customization"}, {"Dark Menu", "Customization"},
 			{"Custom Game Theme", "Customization"}, {"Change Chat Font", "Customization"},
 			{"Show FPS", "Customization"}, {"Show Time", "Customization"},
 			{"Light Mode", "Customization"}, {"Show UI Borders", "Customization"},
@@ -451,7 +452,7 @@ namespace Menu {
 			if (!init)
 				Menu::Init();
 			std::string modText = std::format("SickoMenu {}", State.SickoVersion);
-			ImGui::Begin("SickoMenu", &State.ShowMenu, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollWithMouse);
+			ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, (std::max)(ImGui::GetStyle().GrabMinSize, 80.f * State.dpiScale)); ImGui::Begin("SickoMenu", &State.ShowMenu, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollWithMouse); ImGui::PopStyleVar();
 
 			RenderMenuSnow(ImGui::GetCurrentWindow());
 

@@ -53,7 +53,7 @@ namespace Shields {
         constexpr float kMeetingRetryAfter = 4.f;   // the meeting did not open: call it once more after this
         constexpr int kMaxMeetingCalls = 2;
         constexpr int kMeetingMinPlayers = 3;       // lobby size (host included) from which a drain round ends with a meeting and the game ends by itself
-        constexpr float kDrainSeconds = 30.f;         // a timed drain round lasts this long after the game has loaded (fixed)
+        constexpr float kMinDrainSeconds = 30.f;      // a timed drain round lasts the Drain Length (host tab) after the game has loaded, never less than this (30s is the least the server pays XP for)
         constexpr float kMeetingDelay = 1.f;          // a meeting drain round calls its meeting this long after the game has loaded (fixed)
         constexpr float kMinFarmSeconds = 30.f;       // a farm round that ends sooner gave nobody any XP: its impostors wait for a turn again
         constexpr float kKillVoidSeconds = 120.f;     // an impostor who kills sooner than this after the game loaded did not farm any XP
@@ -191,6 +191,7 @@ namespace Shields {
         std::deque<ChatItem> s_chat;
         std::vector<std::string> s_nextImps;     // impostors for the next round (keys), recomputed every lobby frame (frozen during the start countdown)
         std::vector<std::string> s_roundImps;    // impostors of the round that is running
+        std::vector<uint8_t> s_leftIds;          // player ids the game reported as left during this game (their player object can linger a while: they count as gone at once)
         std::vector<std::string> s_roster;       // everybody who was in the round that just ended: the next round waits until all of them are back
 
         Stage s_stage = Stage::Farm;
@@ -306,6 +307,7 @@ namespace Shields {
             PlayerControl* local = *Game::pLocalPlayer;
             for (auto pc : GetAllPlayerControl()) {
                 if (pc == nullptr) continue;
+                if (!s_leftIds.empty() && std::find(s_leftIds.begin(), s_leftIds.end(), pc->fields.PlayerId) != s_leftIds.end()) continue;
                 auto pd = GetPlayerData(pc);
                 if (pd == nullptr || pd->fields.Disconnected) continue;
                 Live l;
@@ -1296,7 +1298,7 @@ namespace Shields {
         // Decides what the lobby is waiting for and, when everything is in place, asks LobbyTick to press start.
         float RoundLimit() {
             if (s_stage == Stage::Farm) return (std::max)(State.AutoEndTimer, 1.f);
-            return s_keepAlive ? 0.f : kDrainSeconds;
+            return s_keepAlive ? 0.f : (std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f);
         }
 
         void EvaluateStartInner(float now, const std::vector<Live>& snap) {
@@ -1855,6 +1857,7 @@ namespace Shields {
             }
 
             if (inLobby) {
+                s_leftIds.clear();   // ids are handed out again in the lobby
                 if (s_inRound) FinishRound(now);   // before the sync, so a player who is already back counts as having rejoined
                 if (s_phase == Phase::Idle || s_phase == Phase::InRound || s_phase == Phase::Ending) s_phase = Phase::WaitingForPlayers;
 
@@ -2040,6 +2043,18 @@ namespace Shields {
     // Called by the shush animation and the team / role screen hooks (every frame they run). Only counts, it never takes the lock.
     void OnIntroScreen() {
         if (State.Shields && State.ShieldsRunning) s_introCount.fetch_add(1);
+    }
+
+    // Called by the AmongUsClient.OnPlayerLeft hook the moment the game reports that somebody left. In a running game the player counts as gone
+    // right away (the game keeps their player object a little while and does not always flag it as disconnected at once), and a slot of
+    // Give Kill Immunity that was theirs is freed, so ProtectTick gives it to another crewmate on its next run.
+    void OnPlayerLeft(uint8_t playerId) {
+        if (!State.Shields || !State.ShieldsRunning || !IsHost() || !IsInGame()) return;
+        if (!IdIn(s_leftIds, playerId)) s_leftIds.push_back(playerId);
+        auto& v = State.KeepProtectedPlayers;
+        const auto before = v.size();
+        v.erase(std::remove(v.begin(), v.end(), playerId), v.end());
+        LOG_DEBUG(std::format("Shields: player {} left the game{}", (int)playerId, v.size() != before ? " - its Give Kill Immunity slot is free" : ""));
     }
 
     // Takes a player out of the list (host tab "Remove", for somebody who left). A player who is still in the lobby shows up again as new.

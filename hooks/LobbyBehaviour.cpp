@@ -164,7 +164,7 @@ void dGameStartManager_Update(GameStartManager* __this, MethodInfo* method) {
     }
     State.CancelingStartGame = false;
     bool buttonCheck = __this->fields.LastPlayerCount >= __this->fields.MinPlayers;
-    __this->fields.MinPlayers = !State.PanicMode && State.AlwaysAllowStart ? (std::min)(__this->fields.LastPlayerCount, 4) : 4;
+    __this->fields.MinPlayers = !State.PanicMode && (State.AlwaysAllowStart || (State.Shields && IsHost())) ? (std::min)(__this->fields.LastPlayerCount, 4) : 4; // Shields: no minimum player count
     if (buttonCheck != (__this->fields.LastPlayerCount >= __this->fields.MinPlayers)) {
         PassiveButton_SetButtonEnableState((PassiveButton*)__this->fields.StartButton, __this->fields.LastPlayerCount >= __this->fields.MinPlayers, NULL);
         __this->fields.LastPlayerCount++;
@@ -196,7 +196,10 @@ void dGameStartManager_ResetStartState(GameStartManager* __this, MethodInfo* met
 void dGameStartManager_ReallyBegin(GameStartManager* __this, bool neverShow, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dGameStartManager_ReallyBegin executed", false);
     GameStartManager_ReallyBegin(__this, neverShow, method);
-    if (IsHost() && State.ModifyStartCountdown && !State.PanicMode) {
+    if (IsHost() && State.Shields && !State.PanicMode && !State.AutoLevelFarmActive) {
+        __this->fields.countDownTimer = 1.0001f; // Shields: always a 1 second start (force start can bug)
+    }
+    else if (IsHost() && State.ModifyStartCountdown && !State.PanicMode) {
         State.StartCountdown = std::clamp(State.StartCountdown, 0, 127);
         __this->fields.countDownTimer = State.StartCountdown + 0.0001f;
         // The game adds 0.0001f to the countdown timer, so we add it here too to keep it consistent

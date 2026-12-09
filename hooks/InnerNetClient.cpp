@@ -4225,6 +4225,8 @@ void dAmongUsClient_OnPlayerLeft(AmongUsClient* __this, ClientData* data, Discon
 
             uint8_t playerId = data->fields.Character->fields.PlayerId;
 
+            Shields::OnPlayerLeft(playerId);   // Shields: the leaver counts as gone at once, a Give Kill Immunity slot of theirs is freed
+
             if (State.judgedPlayerId == playerId)
                 State.judgedPlayerId = -1;
 

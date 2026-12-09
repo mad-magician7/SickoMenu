@@ -19,7 +19,7 @@
 //                 the meeting screen is up, Overrule Delay seconds later he is voted out: Eject By Vote Off (default) makes every player vote for him, so everybody sees the normal vote result; Eject By Overrule makes the host overrule the meeting like a Judge (the other players' screens can show that as a skipped meeting). Only one of the two is ever sent, and the game is ended with crewmates win by vote once every screen is over (vote / overrule screen, then the exile screen, then a short pause) instead of waiting for the game's own end, without the
 //                 wait a timed end has (3+ players; with fewer the round is timed). Shields lets that meeting through (it blocks meetings otherwise, and a meeting is also dropped when
 //                 the impostors are as many as the crewmates). If no meeting opens or the game does not end afterwards, the round is ended
-//                 with the normal end (host impostor, impostors win - the same end farm rounds use) after 30 seconds. Drain By 30s Timer skips the meeting: the round just lasts 30 seconds after the game has loaded and is ended with that normal end. A drain round never sends the hide and seek end any more: after the game had loaded the server disconnected the host with the reason Hacking for it. The host waits for everybody to rejoin and repeats.
+//                 with the normal end (host impostor, impostors win - the same end farm rounds use) after 30 seconds. Drain By Timer skips the meeting: the round just lasts the Drain Length (host tab, 30 seconds at least) after the game has loaded and is ended with that normal end. A drain round never sends the hide and seek end any more: after the game had loaded the server disconnected the host with the reason Hacking for it. The host waits for everybody to rejoin and repeats.
 //   Waiting (alone in the lobby, or for a drained player who does not come back, a hold, a rejoin wait) - when the lobby timer
 //                 (Show Lobby Timer) is down to 1:30 (counting the length of the last round off it) and no round is about to start, a quick game is played and ended right away so the lobby
 //                 stays open: friends can join hours later. The timer starts again at 10:00 afterwards. The quick game judges nobody and
@@ -110,6 +110,9 @@ namespace Shields {
     // True while a drain round that ends with a meeting is running (Drain By Meeting). The PlayerControl meeting hooks let that round's
     // meeting through (Shields normally blocks meetings), also with only 2 or 3 players in the lobby.
     bool AllowsMeeting();
+
+    // Called by the AmongUsClient.OnPlayerLeft hook (host, in a game): the player counts as gone at once and their Give Kill Immunity slot goes to another crewmate.
+    void OnPlayerLeft(uint8_t playerId);
 
     // Whether the game may end by itself right now (read by the GameManager.RpcEndGame hook while Shields runs, instead of the Disable Game
     // Ending toggle): only in a meeting drain round (3+ players). Farm and timed drain rounds keep it alive.
