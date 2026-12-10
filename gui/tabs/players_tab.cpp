@@ -7,6 +7,7 @@
 #include "gui-helpers.hpp"
 #include <future>
 #include <_hooks.h>
+#include "noclip_hijack.h"
 #include <unordered_map>
 
 namespace PlayersTab {
@@ -739,6 +740,32 @@ namespace PlayersTab {
                                 }
                                 });
                             future.get();
+                        }
+
+                        if (IsHost() && IsInGame() && AnimatedButton("Revive Player")) {
+                            for (auto p : selectedPlayers) {
+                                if (!p.has_value()) continue;
+                                auto pc = p.validate().get_PlayerControl();
+                                if (GetPlayerData(pc)->fields.IsDead) Hijack::RevivePlayer(pc);
+                            }
+                        }
+
+                        if (IsHost() && IsInGame()) {
+                            bool allNoclipped = !selectedPlayers.empty();
+                            for (auto p : selectedPlayers) {
+                                if (!p.has_value()) continue;
+                                auto pc = p.validate().get_PlayerControl();
+                                bool noclipped = (pc == *Game::pLocalPlayer) ? State.NoClip : State.NoclippedPlayers.count(pc->fields.PlayerId) > 0;
+                                if (!noclipped) { allNoclipped = false; break; }
+                            }
+                            if (AnimatedButton(allNoclipped ? "Remove NoClip" : "Give NoClip")) {
+                                for (auto p : selectedPlayers) {
+                                    if (!p.has_value()) continue;
+                                    auto pc = p.validate().get_PlayerControl();
+                                    if (allNoclipped) Hijack::RemoveNoclip(pc);
+                                    else Hijack::GiveNoclip(pc);
+                                }
+                            }
                         }
 
                         if (AnimatedButton("Votekick")) {

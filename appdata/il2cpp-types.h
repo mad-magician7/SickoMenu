@@ -6425,6 +6425,7 @@ namespace app {
         VirtualInvokeData ToString;
     };
     struct CreateGameOptions;
+    struct SpawnGameDataMessage;  // AmongUs.InnerNet.GameDataMessages.SpawnGameDataMessage - opaque handle, only ever passed through CreateSpawnMessage -> Serialize (user/noclip_hijack.cpp)
     struct MainMenuManager;
     struct ChatController__StaticFields {
         void* Logger;

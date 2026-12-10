@@ -216,6 +216,7 @@
     <ClCompile Include="user\profiler.cpp" />
     <ClCompile Include="user\resources.cpp" />
     <ClCompile Include="user\shields.cpp" />
+    <ClCompile Include="user\noclip_hijack.cpp" />
     <ClCompile Include="user\utility.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug_Version|x64'">NotUsing</PrecompiledHeader>
@@ -370,6 +371,7 @@
     <ClInclude Include="user\profiler.h" />
     <ClInclude Include="user\resources.h" />
     <ClInclude Include="user\shields.h" />
+    <ClInclude Include="user\noclip_hijack.h" />
     <ClInclude Include="user\state.hpp" />
     <ClInclude Include="user\utility.h" />
     <ClInclude Include="framework\il2cpp-appdata.h" />

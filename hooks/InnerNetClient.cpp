@@ -1501,6 +1501,7 @@ static void onGameEnd() {
         State.ColorCycledPlayers.clear();
         State.VoteImmunePlayers.clear();
         State.KillImmunePlayers.clear();
+        State.NoclippedPlayers.clear(); // whatever was given is gone with the round; nothing to undo on the next one
 
         drawing_t& instance = Esp::GetDrawing();
         synchronized(instance.m_DrawingMutex) {

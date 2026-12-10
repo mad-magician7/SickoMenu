@@ -390,6 +390,7 @@ public:
     std::string PmString = "PM";
 
     bool NoClip = false;
+    std::set<uint8_t> NoclippedPlayers; // runtime only: PlayerIds given noclip via Hijack::GiveNoclip (user/noclip_hijack.cpp), not saved
     bool HotkeyNoClip = false;
 
     bool DisableLights = false;

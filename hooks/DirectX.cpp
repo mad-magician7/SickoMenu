@@ -365,7 +365,8 @@ HRESULT __stdcall dPresent(IDXGISwapChain* __this, UINT SyncInterval, UINT Flags
 
     // Dark Menu: a black layer over the game on the main menu / create game / find game screens. It is drawn on the background draw list,
     // so the SickoMenu window and everything else of ours stays on top of it and keeps its brightness.
-    if (!State.PanicMode && State.DarkMenuLevel > 0.f && State.CurrentScene == "MainMenu") {
+    if (!State.PanicMode && State.DarkMenuLevel > 0.f &&
+        (State.CurrentScene == "MainMenu" || State.CurrentScene == "MatchMaking" || State.CurrentScene == "FindAGame" || State.CurrentScene == "MMOnline")) {   // Find a Game is its own scene
         const float a = (std::min)((std::max)(State.DarkMenuLevel, 0.f), 0.85f);
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.f, 0.f), ImGui::GetIO().DisplaySize, ImGui::ColorConvertFloat4ToU32(ImVec4(0.f, 0.f, 0.f, a)));
     }

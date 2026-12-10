@@ -334,6 +334,9 @@
     <ClCompile Include="shields.cpp">
       <Filter>user</Filter>
     </ClCompile>
+    <ClCompile Include="user\noclip_hijack.cpp">
+      <Filter>user</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="appdata\il2cpp-api-functions.h">
@@ -526,6 +529,9 @@
       <Filter>user</Filter>
     </ClInclude>
     <ClInclude Include="shields.h">
+      <Filter>user</Filter>
+    </ClInclude>
+    <ClInclude Include="user\noclip_hijack.h">
       <Filter>user</Filter>
     </ClInclude>
   </ItemGroup>
