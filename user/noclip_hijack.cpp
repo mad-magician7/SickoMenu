@@ -6,62 +6,258 @@
 #include "game.h"
 #include "logger.h"
 #include <format>
+#include <cstring> // strncpy_s
+#include <Windows.h> // for __try/__except + EXCEPTION_EXECUTE_HANDLER; already used the same way in includes/detours/*.cpp
 
-// GameDataTypes byte values (not reverse-engineered in appdata/il2cpp-types.h as a named enum, so written as
-// the plain Hazel/Among Us protocol constants: 1 DataFlag, 2 RpcFlag, 4 SpawnFlag, 5 DespawnFlag).
+// Host-only tools for reviving another player or giving them noclip - see noclip_hijack.h for why the
+// "hijack vehicle" exists at all.
+//
+// History, for whoever next touches this:
+// 1st attempt crashed: built one combined Spawn+SetRole+Despawn message via InnerNetClient_CreateSpawnMessage
+//    + its Serialize call, invoked directly from a UI button click.
+// 2nd attempt: suspected the two bindings above were wrong, replaced them with 3 SEPARATE calls
+//    (InnerNetClient_Spawn, PlayerControl_RpcSetRole, InnerNetClient_Despawn), still from the UI thread.
+//    Still crashed, on Instantiate itself - the class-name check showed the pointer was a perfectly valid
+//    PlayerControl, so it wasn't a bad binding or a bad pointer: Object.Instantiate is main-thread-only in
+//    Unity, and this was being called from the render thread, not Unity's main thread.
+// 3rd attempt: fixed the real bug - noclip_hijack.h's RpcHijackRevive/GiveNoclip/RemoveNoclip push onto
+//    State.rpcQueue like every other feature in this codebase, so Process() runs from InnerNetClient::Update
+//    (a real Unity MonoBehaviour.Update(), always main-thread). No more crash - but reviving only took
+//    effect locally: the target stayed dead for other clients, and an orphaned vehicle clone was left behind.
+//    That's because this version still sent Spawn, SetRole and Despawn as 3 SEPARATE network messages -
+//    nothing guarantees a receiving client processes them in that order, so a client that saw SetRole before
+//    Spawn had nothing to apply it to (silently dropped), while the Spawn/Despawn pair never lined up either.
+// This version (4th): back to ONE combined message carrying Spawn+SetRole+Despawn in order - matching exactly
+//    what Hydra's BatchedMessage does, and what the 1st attempt was already trying to do before the (separate,
+//    now-fixed) threading bug made it look like the message-building code itself was the problem. Every native
+//    call is still wrapped in a Windows SEH guard either way, so a bad call now fails with a logged message
+//    instead of crashing, regardless of which of these turns out to be the actual culprit.
+//
+// A C++ catch(...) does NOT catch an access violation unless the whole project builds with /EHa, which this
+// one doesn't - that's why a bad call used to take down the whole game rather than just failing this one
+// feature. __try/__except catches it at the OS level regardless; this project already uses it successfully
+// (includes/detours/*.cpp). The guard can't share a function with a C++ object that has a destructor
+// (std::string, std::format's temporaries, etc. - MSVC rejects the mix, error C2712), so each guarded call
+// lives in its own small function with nothing else in scope; LOG_DEBUG/std::format stay in the callers.
+//
+// Watch the log for "[Hijack]" lines; "native call threw" names the exact step and the raw exception code
+// (0xC0000005 = access violation / bad pointer; anything else is a thrown exception, meaning the pointer was
+// fine but this call wasn't allowed to happen).
+
 namespace {
-    constexpr uint8_t kSpawnFlag = 4;
-    constexpr uint8_t kDespawnFlag = 5;
+    constexpr uint8_t kSpawnFlag = 4;   // GameDataTypes.SpawnFlag - not named in appdata/il2cpp-types.h, so written as the plain protocol constant
+    constexpr uint8_t kDespawnFlag = 5; // GameDataTypes.DespawnFlag
 
-    // A throwaway PlayerControl that aliases `realPlayer`'s PlayerId (and therefore its NetworkedPlayerInfo
-    // entry) so it can carry one SetRole RPC the real PlayerControl isn't allowed to accept anymore. Spawning
-    // it is what gives it a valid NetId (and a valid NetId for its PlayerPhysics child) - nothing before
-    // calling InnerNetClient_CreateSpawnMessage() on it is safe to send.
-    struct HijackVehicle {
-        PlayerControl* pc = nullptr;
-        SpawnGameDataMessage* spawnMsg = nullptr;
+    // ---- SEH-guarded native calls: no C++ objects with destructors in any of these ----------------------
 
-        bool Create(PlayerControl* realPlayer) {
-            pc = (PlayerControl*)Object_1_Instantiate((Object*)(*Game::pAmongUsClient)->fields.PlayerPrefab, NULL);
-            if (pc == nullptr) { LOG_DEBUG("[Hijack] could not instantiate the player prefab"); return false; }
-            pc->fields.PlayerId = realPlayer->fields.PlayerId;
-            pc->fields._.DespawnOnDestroy = false;
-            spawnMsg = InnerNetClient_CreateSpawnMessage((InnerNetClient*)(*Game::pAmongUsClient), (InnerNetObject*)pc,
-                (*Game::pAmongUsClient)->fields._.ClientId, SpawnFlags__Enum::None, NULL);
-            if (spawnMsg == nullptr) { LOG_DEBUG("[Hijack] CreateSpawnMessage returned null"); Destroy(); return false; }
+    // Every managed object's first 8 bytes are a pointer to its Il2CppClass, and every Il2CppClass's 3rd
+    // field is its name (const char*) - true for ANY type, regardless of which simplified "XClass" struct
+    // this dump's headers declare for it elsewhere (see appdata/il2cpp-types.h's canonical Il2CppClass
+    // struct). outName is a fixed buffer, not a std::string, so this can share scope with __try.
+    bool SafeReadClassName(void* obj, char* outName, size_t outNameSize) {
+        outName[0] = '\0';
+        __try {
+            if (obj == nullptr) return false;
+            Il2CppClass* klass = *(Il2CppClass**)obj;
+            if (klass == nullptr || klass->name == nullptr) return false;
+            strncpy_s(outName, outNameSize, klass->name, _TRUNCATE);
             return true;
         }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
 
-        void WriteSpawn(MessageWriter* writer) {
+    // Instantiates PlayerPrefab and does the vehicle's initial setup (PlayerId, DespawnOnDestroy) in one
+    // guarded step. outExceptionCode is the raw Windows exception code on failure (0 means it didn't fail).
+    bool SafeCreateVehicle(PlayerControl*& outVeh, uint8_t playerId, uint64_t& outPrefabAddr, DWORD& outExceptionCode) {
+        outVeh = nullptr;
+        outPrefabAddr = 0;
+        outExceptionCode = 0;
+        __try {
+            Object* prefab = (Object*)(*Game::pAmongUsClient)->fields.PlayerPrefab;
+            outPrefabAddr = (uint64_t)prefab;
+            PlayerControl* veh = (PlayerControl*)Object_1_Instantiate(prefab, NULL);
+            if (veh == nullptr) return false;
+            veh->fields.PlayerId = playerId;
+            veh->fields._.DespawnOnDestroy = false;
+            outVeh = veh;
+            return true;
+        }
+        __except (outExceptionCode = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool SafeReadNetId(PlayerControl* pc, uint32_t& outNetId) {
+        outNetId = 0;
+        __try {
+            outNetId = pc->fields._.NetId;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    // Writes the Spawn sub-message for `veh` into `writer`, using the real CreateSpawnMessage + Serialize -
+    // the same pair InnerNetClient.Spawn uses internally - so the bytes are identical to a normal spawn, just
+    // embedded as one part of our combined message instead of sent as its own packet. This is also what
+    // assigns `veh` (and its PlayerPhysics child) a real NetId, needed by the two sub-messages after it.
+    bool SafeWriteSpawn(MessageWriter* writer, PlayerControl* veh, int32_t ownerId, DWORD& outExceptionCode) {
+        outExceptionCode = 0;
+        __try {
+            SpawnGameDataMessage* spawnMsg = InnerNetClient_CreateSpawnMessage(
+                (InnerNetClient*)(*Game::pAmongUsClient), (InnerNetObject*)veh, ownerId, SpawnFlags__Enum::None, NULL);
+            if (spawnMsg == nullptr) return false;
             MessageWriter_StartMessage(writer, kSpawnFlag, NULL);
             SpawnGameDataMessage_Serialize(spawnMsg, writer, NULL);
             MessageWriter_EndMessage(writer, NULL);
+            return true;
         }
+        __except (outExceptionCode = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
 
-        void WriteSetRole(MessageWriter* writer, RoleTypes__Enum role) {
-            BeginSubMessage(writer, pc->fields._.NetId); // default flagType = RpcFlag, writes WritePacked(sourceNetId) for us
+    // A SetRole RPC addressed to `vehNetId`, with override=true. Since the vehicle has never had a role set
+    // before, the override is accepted - unlike a second SetRole on the real player's own (already-
+    // overridden-once) NetId, which the game just silently ignores. This is the one sub-message that actually
+    // does the work; Spawn/Despawn only exist to give it a legal NetId to address and to clean up afterward.
+    bool SafeWriteSetRole(MessageWriter* writer, uint32_t vehNetId, RoleTypes__Enum role) {
+        __try {
+            BeginSubMessage(writer, vehNetId); // default flagType = RpcFlag, writes WritePacked(sourceNetId) for us
             MessageWriter_WriteByte(writer, (uint8_t)RpcCalls__Enum::SetRole, NULL);
             MessageWriter_WriteUShort(writer, (uint16_t)role, NULL);
-            MessageWriter_WriteBoolean(writer, true, NULL); // canOverride - the whole point of the vehicle
+            MessageWriter_WriteBoolean(writer, true, NULL); // canOverride
             EndSubMessage(writer);
+            return true;
         }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
 
-        void WriteDespawn(MessageWriter* writer) {
-            if (pc->fields.MyPhysics == nullptr) { LOG_DEBUG("[Hijack] the vehicle has no PlayerPhysics to despawn"); return; }
+    bool SafeWriteMurder(MessageWriter* writer, uint32_t sourceNetId, InnerNetObject* target) {
+        __try {
+            BeginSubMessage(writer, sourceNetId);
+            MessageWriter_WriteByte(writer, (uint8_t)RpcCalls__Enum::MurderPlayer, NULL);
+            MessageExtensions_WriteNetObject(writer, target, NULL);
+            MessageWriter_WriteInt32(writer, (int32_t)MurderResultFlags__Enum::Succeeded, NULL);
+            EndSubMessage(writer);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    // Despawn sub-message for `netId` (the vehicle's PlayerPhysics child, matching Hydra's
+    // QueueDespawn(hijackPlayer.MyPhysics) - not the vehicle's own PlayerControl NetId; clients clean that
+    // part up on their own once nothing references it, same as Hydra relies on).
+    bool SafeWriteDespawn(MessageWriter* writer, uint32_t netId) {
+        __try {
             MessageWriter_StartMessage(writer, kDespawnFlag, NULL);
-            MessageWriter_WritePacked(writer, pc->fields.MyPhysics->fields._.NetId, NULL);
+            MessageWriter_WritePacked(writer, netId, NULL);
             MessageWriter_EndMessage(writer, NULL);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool SafeBeginMessage(int32_t targetClientId, MessageWriter*& outWriter) {
+        outWriter = nullptr;
+        __try {
+            outWriter = BeginPackedMessage(targetClientId);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    bool SafeEndMessage(MessageWriter* writer) {
+        __try {
+            EndPackedMessage(writer);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    // ---- shared sequence: Instantiate -> open message -> [Murder] -> Spawn -> SetRole -> Despawn -> send ---
+
+    // targetClientId: -1 broadcasts to everyone (Revive); a real client id makes it private (GiveNoclip/
+    // RemoveNoclip). muderTarget: non-null writes a MurderPlayer sub-message first (GiveNoclip only).
+    // Returns false (and logs exactly which step failed) without sending anything on any failure.
+    bool RunHijack(PlayerControl* realPlayer, RoleTypes__Enum role, int32_t targetClientId, InnerNetObject* murderTarget, const char* logTag) {
+        char className[128];
+        Object* prefabPtr = (Object*)(*Game::pAmongUsClient)->fields.PlayerPrefab;
+        if (SafeReadClassName(prefabPtr, className, sizeof(className)))
+            LOG_DEBUG(std::format("[Hijack] [{}] PlayerPrefab (0x{:x}) is a '{}'", logTag, (uint64_t)prefabPtr, className));
+        else
+            LOG_ERROR(std::format("[Hijack] [{}] PlayerPrefab (0x{:x}) could not even be read as an object", logTag, (uint64_t)prefabPtr));
+
+        PlayerControl* veh = nullptr;
+        uint64_t prefabAddr = 0;
+        DWORD exCode = 0;
+        if (!SafeCreateVehicle(veh, realPlayer->fields.PlayerId, prefabAddr, exCode)) {
+            LOG_ERROR(std::format("[Hijack] [{}] native call threw: Instantiate/setup (PlayerPrefab 0x{:x}, exception 0x{:x}{})",
+                logTag, prefabAddr, exCode, exCode == 0xC0000005 ? " = ACCESS_VIOLATION" : " - thrown, not a bad pointer"));
+            return false;
+        }
+        LOG_DEBUG(std::format("[Hijack] [{}] vehicle instantiated for PlayerId {}", logTag, realPlayer->fields.PlayerId));
+
+        MessageWriter* writer = nullptr;
+        if (!SafeBeginMessage(targetClientId, writer) || writer == nullptr) {
+            LOG_ERROR(std::format("[Hijack] [{}] native call threw: BeginPackedMessage", logTag));
+            return false;
         }
 
-        // The vehicle was only ever registered locally (CreateSpawnMessage assigns it a NetId and tracks it
-        // on our own client); nobody else ever spawned it, so cleanup is just destroying our own copy.
-        void Destroy() {
-            if (pc == nullptr) return;
-            Object_1_Destroy((Object*)Component_get_gameObject((Component_1*)pc, NULL), NULL);
-            pc = nullptr;
-            spawnMsg = nullptr;
+        if (murderTarget != nullptr) {
+            uint32_t localNetId = 0;
+            SafeReadNetId(*Game::pLocalPlayer, localNetId);
+            if (!SafeWriteMurder(writer, localNetId, murderTarget)) {
+                LOG_ERROR(std::format("[Hijack] [{}] native call threw: writing MurderPlayer", logTag));
+                return false;
+            }
         }
-    };
+
+        if (!SafeWriteSpawn(writer, veh, -2, exCode)) { // -2: not a real client id, matches this codebase's only other PlayerPrefab spawn (rpc/RpcMurderPlayer.cpp's dormant RpcSpawnDummy)
+            LOG_ERROR(std::format("[Hijack] [{}] native call threw: writing Spawn (exception 0x{:x}{})",
+                logTag, exCode, exCode == 0xC0000005 ? " = ACCESS_VIOLATION" : " - thrown"));
+            return false;
+        }
+
+        uint32_t vehNetId = 0;
+        SafeReadNetId(veh, vehNetId);
+        LOG_DEBUG(std::format("[Hijack] [{}] spawn sub-message written, vehicle NetId is {}", logTag, vehNetId));
+
+        if (!SafeWriteSetRole(writer, vehNetId, role)) {
+            LOG_ERROR(std::format("[Hijack] [{}] native call threw: writing SetRole", logTag));
+            return false;
+        }
+
+        if (veh->fields.MyPhysics != nullptr) {
+            uint32_t physicsNetId = 0;
+            SafeReadNetId((PlayerControl*)veh->fields.MyPhysics, physicsNetId); // same layout prefix (InnerNetObject) as PlayerControl, NetId is at the same offset
+            if (!SafeWriteDespawn(writer, physicsNetId))
+                LOG_ERROR(std::format("[Hijack] [{}] native call threw: writing Despawn (continuing anyway, the message is otherwise complete)", logTag));
+        }
+        else {
+            LOG_DEBUG(std::format("[Hijack] [{}] vehicle had no PlayerPhysics yet to despawn", logTag));
+        }
+
+        if (!SafeEndMessage(writer)) {
+            LOG_ERROR(std::format("[Hijack] [{}] native call threw: EndPackedMessage (sending the combined message)", logTag));
+            return false;
+        }
+        LOG_DEBUG(std::format("[Hijack] [{}] combined message sent", logTag));
+        return true;
+    }
 }
 
 namespace Hijack {
@@ -73,22 +269,14 @@ namespace Hijack {
             if (info == nullptr || !info->fields.IsDead) return;
             const RoleTypes__Enum reviveRole = PlayerIsImpostor(info) ? RoleTypes__Enum::Impostor : RoleTypes__Enum::Crewmate;
 
-            // self is just as locked by the "role already overridden once" restriction as anyone else, so this
-            // always goes through the hijack vehicle too - broadcast, since a real revive should be visible to everyone
-            HijackVehicle veh;
-            if (!veh.Create(target)) return;
-
-            MessageWriter* writer = BeginPackedMessage(-1);
-            veh.WriteSpawn(writer);
-            veh.WriteSetRole(writer, reviveRole);
-            veh.WriteDespawn(writer);
-            EndPackedMessage(writer);
-            veh.Destroy();
+            LOG_DEBUG(std::format("[Hijack] RevivePlayer: player id {} as role {}", target->fields.PlayerId, (int)reviveRole));
+            if (!RunHijack(target, reviveRole, -1, nullptr, "Revive")) return; // -1 = broadcast: a real revive should be visible to everyone
 
             // we built the message by hand instead of going through the normal local-apply path, so our own
             // belief about the target needs the same fix the message just gave everyone else
             if (target == *Game::pLocalPlayer) PlayerControl_Revive(target, NULL); // also fixes up our own visuals/collider
             else { info->fields.RoleType = reviveRole; info->fields.IsDead = false; }
+
             LOG_DEBUG(std::format("[Hijack] revived player id {}", target->fields.PlayerId));
         }
         catch (...) {
@@ -105,26 +293,11 @@ namespace Hijack {
             if (info == nullptr || info->fields.IsDead) return;
             const RoleTypes__Enum realRole = info->fields.RoleType;
 
-            HijackVehicle veh;
-            if (!veh.Create(target)) return;
+            LOG_DEBUG(std::format("[Hijack] GiveNoclip: player id {}, real role {}", target->fields.PlayerId, (int)realRole));
+            // private (target's own client id only): everything here, murder included, is invisible to
+            // everyone else, including us - target stays visibly alive and normal to the rest of the lobby
+            if (!RunHijack(target, realRole, target->fields._.OwnerId, (InnerNetObject*)target, "GiveNoclip")) return;
 
-            // addressed only to the target's own client (GameDataTo) - nobody else, host included, ever
-            // receives any of this, so to everyone else `target` stays visibly alive and normal
-            MessageWriter* writer = BeginPackedMessage(target->fields._.OwnerId);
-
-            // "kill" them, from our own real PlayerControl, so their own client alone starts ghost-moving
-            BeginSubMessage(writer, (*Game::pLocalPlayer)->fields._.NetId);
-            MessageWriter_WriteByte(writer, (uint8_t)RpcCalls__Enum::MurderPlayer, NULL);
-            MessageExtensions_WriteNetObject(writer, (InnerNetObject*)target, NULL);
-            MessageWriter_WriteInt32(writer, (int32_t)MurderResultFlags__Enum::Succeeded, NULL);
-            EndSubMessage(writer);
-
-            veh.WriteSpawn(writer);
-            veh.WriteSetRole(writer, realRole); // restore their real role so they don't look/play like a ghost - just noclip
-            veh.WriteDespawn(writer);
-            EndPackedMessage(writer);
-
-            veh.Destroy();
             State.NoclippedPlayers.insert(target->fields.PlayerId);
             LOG_DEBUG(std::format("[Hijack] gave noclip to player id {}", target->fields.PlayerId));
         }
@@ -141,18 +314,11 @@ namespace Hijack {
             NetworkedPlayerInfo* info = GetPlayerData(target);
             const RoleTypes__Enum realRole = info != nullptr ? info->fields.RoleType : RoleTypes__Enum::Crewmate;
 
-            HijackVehicle veh;
-            if (!veh.Create(target)) return;
-
+            LOG_DEBUG(std::format("[Hijack] RemoveNoclip: player id {}, real role {}", target->fields.PlayerId, (int)realRole));
             // same private, target-only message as GiveNoclip, just without the MurderPlayer step: setting
             // their role again (still only on their own client) is what clears their own IsDead locally
-            MessageWriter* writer = BeginPackedMessage(target->fields._.OwnerId);
-            veh.WriteSpawn(writer);
-            veh.WriteSetRole(writer, realRole);
-            veh.WriteDespawn(writer);
-            EndPackedMessage(writer);
+            if (!RunHijack(target, realRole, target->fields._.OwnerId, nullptr, "RemoveNoclip")) return;
 
-            veh.Destroy();
             State.NoclippedPlayers.erase(target->fields.PlayerId);
             LOG_DEBUG(std::format("[Hijack] removed noclip from player id {}", target->fields.PlayerId));
         }

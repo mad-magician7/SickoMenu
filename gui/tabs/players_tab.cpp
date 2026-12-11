@@ -746,25 +746,8 @@ namespace PlayersTab {
                             for (auto p : selectedPlayers) {
                                 if (!p.has_value()) continue;
                                 auto pc = p.validate().get_PlayerControl();
-                                if (GetPlayerData(pc)->fields.IsDead) Hijack::RevivePlayer(pc);
-                            }
-                        }
-
-                        if (IsHost() && IsInGame()) {
-                            bool allNoclipped = !selectedPlayers.empty();
-                            for (auto p : selectedPlayers) {
-                                if (!p.has_value()) continue;
-                                auto pc = p.validate().get_PlayerControl();
-                                bool noclipped = (pc == *Game::pLocalPlayer) ? State.NoClip : State.NoclippedPlayers.count(pc->fields.PlayerId) > 0;
-                                if (!noclipped) { allNoclipped = false; break; }
-                            }
-                            if (AnimatedButton(allNoclipped ? "Remove NoClip" : "Give NoClip")) {
-                                for (auto p : selectedPlayers) {
-                                    if (!p.has_value()) continue;
-                                    auto pc = p.validate().get_PlayerControl();
-                                    if (allNoclipped) Hijack::RemoveNoclip(pc);
-                                    else Hijack::GiveNoclip(pc);
-                                }
+                                auto pd = GetPlayerData(pc);
+                                if (pd != nullptr && pd->fields.IsDead) State.rpcQueue.push(new RpcHijackRevive(pc));
                             }
                         }
 
@@ -1427,6 +1410,24 @@ namespace PlayersTab {
                 }
 
                 if (openTrolling && selectedPlayer.has_value()) {
+                    if (IsHost() && IsInGame()) {
+                        bool allNoclipped = !selectedPlayers.empty();
+                        for (auto p : selectedPlayers) {
+                            if (!p.has_value()) { allNoclipped = false; break; }
+                            auto pc = p.validate().get_PlayerControl();
+                            bool noclipped = (pc == *Game::pLocalPlayer) ? State.NoClip : State.NoclippedPlayers.count(pc->fields.PlayerId) > 0;
+                            if (!noclipped) { allNoclipped = false; break; }
+                        }
+                        if (AnimatedButton(allNoclipped ? "Remove NoClip" : "Give NoClip")) {
+                            for (auto p : selectedPlayers) {
+                                if (!p.has_value()) continue;
+                                auto pc = p.validate().get_PlayerControl();
+                                if (allNoclipped) State.rpcQueue.push(new RpcHijackRemoveNoclip(pc));
+                                else State.rpcQueue.push(new RpcHijackGiveNoclip(pc));
+                            }
+                        }
+                    }
+
                     if ((IsHost() && IsInGame()) || !State.SafeMode) {
                         if (AnimatedButton("Send Blank Chat As")) {
                             for (auto p : selectedPlayers) {

@@ -27,6 +27,7 @@
 // already includes pch-il2cpp.h first (the project's own convention), so the real type is already complete
 // by the time this header is read.
 #include <cstdint>
+#include "_rpc.h" // for RPCInterface, used by the three Rpc* wrapper classes below
 
 namespace Hijack {
     // Host-only. Brings a dead player back for the whole lobby (their own screen included). No-op if they
@@ -42,3 +43,30 @@ namespace Hijack {
     // seeing anything happen. Only meaningful for a player GiveNoclip was actually used on.
     void RemoveNoclip(PlayerControl* target);
 }
+
+// RPCInterface wrappers so the three functions above run from State.rpcQueue's drain point in
+// InnerNetClient::Update - a real Unity MonoBehaviour.Update(), guaranteed to run on the main thread - instead
+// of inline from whatever thread a UI button click runs on (the DirectX/ImGui render hook here, not Unity's
+// main thread). UnityEngine.Object.Instantiate specifically requires the main thread; calling it from the
+// render thread is what was producing a deterministic 0xC0000005 on an otherwise perfectly valid pointer.
+// Every other feature in this codebase already goes through this same queue for exactly this reason - these
+// three classes are the only thing noclip_hijack.cpp was missing to follow that convention. Push these from
+// the UI (State.rpcQueue.push(new RpcHijackRevive(target));), never call the Hijack:: functions directly.
+class RpcHijackRevive : public RPCInterface {
+    PlayerControl* target;
+public:
+    explicit RpcHijackRevive(PlayerControl* target) : target(target) {}
+    void Process() override { Hijack::RevivePlayer(target); }
+};
+class RpcHijackGiveNoclip : public RPCInterface {
+    PlayerControl* target;
+public:
+    explicit RpcHijackGiveNoclip(PlayerControl* target) : target(target) {}
+    void Process() override { Hijack::GiveNoclip(target); }
+};
+class RpcHijackRemoveNoclip : public RPCInterface {
+    PlayerControl* target;
+public:
+    explicit RpcHijackRemoveNoclip(PlayerControl* target) : target(target) {}
+    void Process() override { Hijack::RemoveNoclip(target); }
+};
