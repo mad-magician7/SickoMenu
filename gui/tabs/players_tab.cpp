@@ -728,6 +728,16 @@ namespace PlayersTab {
                         }
                     }
 
+                    // outside the "not just yourself" block below on purpose, so the host can revive themselves too
+                    if (IsHost() && IsInGame() && AnimatedButton("Revive Player")) {
+                        for (auto p : selectedPlayers) {
+                            if (!p.has_value()) continue;
+                            auto pc = p.validate().get_PlayerControl();
+                            auto pd = GetPlayerData(pc);
+                            if (pd != nullptr && pd->fields.IsDead) State.rpcQueue.push(new RpcHijackRevive(pc));
+                        }
+                    }
+
                     if ((IsInMultiplayerGame() || IsInLobby()) && (!selectedPlayer.is_LocalPlayer() || selectedPlayers.size() != 1)) {
                         if (IsHost() && AnimatedButton("Kick")) {
                             State.selectedPlayer = {};
@@ -740,15 +750,6 @@ namespace PlayersTab {
                                 }
                                 });
                             future.get();
-                        }
-
-                        if (IsHost() && IsInGame() && AnimatedButton("Revive Player")) {
-                            for (auto p : selectedPlayers) {
-                                if (!p.has_value()) continue;
-                                auto pc = p.validate().get_PlayerControl();
-                                auto pd = GetPlayerData(pc);
-                                if (pd != nullptr && pd->fields.IsDead) State.rpcQueue.push(new RpcHijackRevive(pc));
-                            }
                         }
 
                         if (AnimatedButton("Votekick")) {
@@ -989,12 +990,12 @@ namespace PlayersTab {
                                 }
                             }
                             if (allKept) {
-                                if (AnimatedButton("Remove Kill Immunity")) {
+                                if (AnimatedButton("Remove Spam Protection")) {
                                     for (auto id : State.selectedPlayers)
                                         State.KeepProtectedPlayers.erase(std::remove(State.KeepProtectedPlayers.begin(), State.KeepProtectedPlayers.end(), id), State.KeepProtectedPlayers.end());
                                 }
                             }
-                            else if (AnimatedButton("Give Kill Immunity")) {
+                            else if (AnimatedButton("Give Spam Protection")) {
                                 for (auto id : State.selectedPlayers) {
                                     if (std::find(State.KeepProtectedPlayers.begin(), State.KeepProtectedPlayers.end(), id) == State.KeepProtectedPlayers.end())
                                         State.KeepProtectedPlayers.push_back(id);
@@ -1410,24 +1411,6 @@ namespace PlayersTab {
                 }
 
                 if (openTrolling && selectedPlayer.has_value()) {
-                    if (IsHost() && IsInGame()) {
-                        bool allNoclipped = !selectedPlayers.empty();
-                        for (auto p : selectedPlayers) {
-                            if (!p.has_value()) { allNoclipped = false; break; }
-                            auto pc = p.validate().get_PlayerControl();
-                            bool noclipped = (pc == *Game::pLocalPlayer) ? State.NoClip : State.NoclippedPlayers.count(pc->fields.PlayerId) > 0;
-                            if (!noclipped) { allNoclipped = false; break; }
-                        }
-                        if (AnimatedButton(allNoclipped ? "Remove NoClip" : "Give NoClip")) {
-                            for (auto p : selectedPlayers) {
-                                if (!p.has_value()) continue;
-                                auto pc = p.validate().get_PlayerControl();
-                                if (allNoclipped) State.rpcQueue.push(new RpcHijackRemoveNoclip(pc));
-                                else State.rpcQueue.push(new RpcHijackGiveNoclip(pc));
-                            }
-                        }
-                    }
-
                     if ((IsHost() && IsInGame()) || !State.SafeMode) {
                         if (AnimatedButton("Send Blank Chat As")) {
                             for (auto p : selectedPlayers) {
@@ -1626,6 +1609,14 @@ namespace PlayersTab {
                         else {
                             Toasts::AddToast("Allow Player to NoClip", std::format("Allowed {} players to NoClip!", selectedPlayers.size()),
                                 ImVec4(0.f, 1.f, 1.f, 1.f));
+                        }
+                    }
+
+                    // in-game counterpart of "Allow Player to NoClip" above (that one only works in the lobby); host-only, one-way
+                    if (IsHost() && IsInGame() && AnimatedButton(selectedPlayers.size() == 1 ? "Give NoClip" : "Give NoClip To All Selected")) {
+                        for (auto p : selectedPlayers) {
+                            if (!p.has_value()) continue;
+                            State.rpcQueue.push(new RpcHijackGiveNoclip(p.validate().get_PlayerControl()));
                         }
                     }
 
