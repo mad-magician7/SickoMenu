@@ -313,7 +313,9 @@ static void LogRawMessage(MessageReader* reader, uint8_t tag) {
 }
 
 // Returns 1 = the server sent an XpGrantResult, 0 = XpGrantResult was null (nothing paid), -1 = could not tell.
+static int s_lastGrantedXp = -1;   // what the server paid the host for the game that just ended (-1 = unknown), handed to Shields at OnGameEnd
 static int LogXpGrant(EndGameResult* r) {
+    s_lastGrantedXp = -1;
     static int seq = 0;
     static bool havePrev = false;
     static uint32_t pOld = 0, pBar = 0, pLvl = 0;
@@ -323,11 +325,12 @@ static int LogXpGrant(EndGameResult* r) {
         FieldInfo* f = il2cpp_class_get_field_from_name((Il2CppClass*)ro->klass, "XpGrantResult");
         if (f == nullptr) { if (seq++ == 0) LOG_DEBUG("[XP] EndGameResult has no XpGrantResult field"); return -1; }
         Il2CppObject* g = il2cpp_field_get_value_object(f, ro);
-        if (g == nullptr) { LOG_DEBUG("[XP] GRANT: null XpGrantResult"); return 0; }
+        if (g == nullptr) { LOG_DEBUG("[XP] GRANT: null XpGrantResult"); s_lastGrantedXp = 0; return 0; }
         uint32_t granted = 0, oldXp = 0, bar = 0, barNext = 0, oldLvl = 0, newLvl = 0, maxLvl = 0, up = 0;
         ReadU32Field(g, "GrantedXp", granted); ReadU32Field(g, "OldXpAmount", oldXp);
         ReadU32Field(g, "XpRequiredToLevelUp", bar); ReadU32Field(g, "XpRequiredToLevelUpNextLevel", barNext);
         ReadU32Field(g, "OldLevel", oldLvl); ReadU32Field(g, "NewLevel", newLvl); ReadU32Field(g, "MaxLevel", maxLvl);
+        s_lastGrantedXp = (int)granted;
         FieldInfo* fu = il2cpp_class_get_field_from_name((Il2CppClass*)g->klass, "LevelledUp");
         if (fu != nullptr) { uint8_t b = 0; il2cpp_field_get_value(g, fu, &b); up = b; }
         uint32_t sl = 0, sx = 0, sn = 0;
@@ -3007,11 +3010,16 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                         lastKeepProtect = keepProtectNow;
                         for (auto id : State.KeepProtectedPlayers) {
                             PlayerControl* keepTarget = GetPlayerControlById(id);
-                            if (keepTarget == nullptr || GetPlayerData(keepTarget)->fields.Disconnected) continue;
+                            if (keepTarget == nullptr) continue;
+                            auto keepData = GetPlayerData(keepTarget);   // null while the player is being removed (just left)
+                            if (keepData == nullptr || keepData->fields.Disconnected) continue;
                             if (keepAsAngel)
                                 PlayerControl_CmdCheckProtect(*Game::pLocalPlayer, keepTarget, NULL);
-                            else
-                                PlayerControl_RpcProtectPlayer(*Game::pLocalPlayer, keepTarget, GetPlayerOutfit(GetPlayerData(keepTarget))->fields.ColorId, NULL);
+                            else {
+                                auto keepOutfit = GetPlayerOutfit(keepData);
+                                if (keepOutfit == nullptr) continue;
+                                PlayerControl_RpcProtectPlayer(*Game::pLocalPlayer, keepTarget, keepOutfit->fields.ColorId, NULL);
+                            }
                             keepProtectSent++;
                         }
                         if (keepProtectSent >= 100) {
@@ -4426,6 +4434,7 @@ void dAmongUsClient_OnGameEnd(AmongUsClient* __this, EndGameResult* endGameResul
     if (State.ShowHookLogs) Log.HookDebug("Hook dAmongUsClient_OnGameEnd executed", false);
     StatsSnapshot("OnGameEnd (before the game applies the grant)");
     FastDrainNoteGrant(LogXpGrant(endGameResult));
+    Shields::OnXpGrant(s_lastGrantedXp);   // Shields: a round that paid the host nothing is not counted
     try {
         if (*Game::pLocalPlayer != NULL && GetPlayerData(*Game::pLocalPlayer)->fields.RoleType == RoleTypes__Enum::Shapeshifter)
             RoleManager_SetRole(Game::RoleManager.GetInstance(), *Game::pLocalPlayer, RoleTypes__Enum::Impostor, NULL);

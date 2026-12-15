@@ -57,8 +57,9 @@
 //                 or when the automation is paused or stopped. The host is only teleported (when he is a target), never frozen.
 //
 //   Lobby capacity: the lobby holds Lobby Capacity players (4-15) from the moment the mode is selected (also while the automation is not
-//                 running) and while it waits, and 15 from the moment a game is started by the automation until the lobby is back after it
-//                 (the higher capacity gives the game more rate limit).
+//                 running), during the games as well. The server does not keep to it by itself, so the host kicks the newest NEW player while
+//                 the lobby holds more than that (players who farmed, came back after a round or were in before the value was set are never
+//                 kicked: when one of them comes back to a full lobby a new player makes room for him).
 //
 // All of it only runs while hosting with Game Mode set to Shields (State.Shields).
 
@@ -71,7 +72,7 @@ namespace Shields {
     enum class Phase : int { Idle = 0, WaitingForPlayers, Countdown, InRound, Ending };
 
     // What a player is in the cycle; also what can be chosen by hand in the host tab.
-    enum class PlayerStage : int { Waiting = 0, Draining, Drained, Patched };
+    enum class PlayerStage : int { Waiting = 0, Draining, Drained, Patched, QueueImp };   // QueueImp: gets an impostor slot in the next farm round
 
     struct Row {
         std::string Key;            // identifies the player for SetPlayerStage
@@ -113,6 +114,12 @@ namespace Shields {
 
     // Called by the AmongUsClient.OnPlayerLeft hook (host, in a game): the player counts as gone at once and their Give Kill Immunity slot goes to another crewmate.
     void OnPlayerLeft(uint8_t playerId);
+    // Called at every game end with what the server paid the host (-1 = unknown). A meeting drain round that paid 0 XP does not count: nobody is judged for it.
+    void OnXpGrant(int grantedXp);
+
+    // Called by the EndGameManager.ShowButtons hook (the end screen is up with its buttons, host only): "next game" is pressed End Screen Time
+    // seconds later (the XP / level screen stays up that long), straight away when that is 0.
+    void OnEndScreen(EndGameManager* mgr);
 
     // Whether the game may end by itself right now (read by the GameManager.RpcEndGame hook while Shields runs, instead of the Disable Game
     // Ending toggle): only in a meeting drain round (3+ players). Farm and timed drain rounds keep it alive.

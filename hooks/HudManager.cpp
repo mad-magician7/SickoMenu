@@ -639,8 +639,10 @@ void* dIntroCutscene_ShowRole(IntroCutscene* __this, MethodInfo* method) {
 void dEndGameManager_ShowButtons(EndGameManager* __this, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dEndGameManager_ShowButtons executed", false);
     EndGameManager_ShowButtons(__this, method);
-    if (!State.PanicMode && (State.AutoRejoin || (State.Shields && IsHost())))   // Shields: the host goes straight back to the lobby after every round
+    if (!State.PanicMode && State.AutoRejoin)
         EndGameNavigation_NextGame(__this->fields.Navigation, NULL);
+    else if (!State.PanicMode && State.Shields && IsHost())
+        Shields::OnEndScreen(__this);   // the Shields host goes back to the lobby too, but only after End Screen Time (the XP screen stays up that long)
 }
 
 void* dShhhBehaviour_PlayAnimation(ShhhBehaviour* __this, MethodInfo* method) {

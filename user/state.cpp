@@ -382,10 +382,12 @@ void Settings::Load() {
         JSON_TRYGET("ShieldsRoundGap", this->ShieldsRoundGap);
         JSON_TRYGET("ShieldsAnnounce", this->ShieldsAnnounce);
         JSON_TRYGET("ShieldsFreezeFarmers", this->ShieldsFreezeFarmers);
+        JSON_TRYGET("ShieldsForceDrain", this->ShieldsForceDrain);
         JSON_TRYGET("ShieldsDrainMode", this->ShieldsDrainMode);
         JSON_TRYGET("ShieldsDrainTimer", this->ShieldsDrainTimer);
         JSON_TRYGET("ShieldsEjectMode", this->ShieldsEjectMode);
         JSON_TRYGET("ShieldsOverruleDelay", this->ShieldsOverruleDelay);
+        JSON_TRYGET("ShieldsEndScreenTime", this->ShieldsEndScreenTime);
         JSON_TRYGET("ShieldsLobbyCapacity", this->ShieldsLobbyCapacity);
         this->ShieldsMaxImpostors = std::clamp(this->ShieldsMaxImpostors, 1, 4);
         this->ShieldsProtectDelayMs = std::clamp(this->ShieldsProtectDelayMs, 10, 1000);
@@ -396,6 +398,7 @@ void Settings::Load() {
         this->ShieldsDrainTimer = std::clamp(this->ShieldsDrainTimer, 30.f, 600.f);
         this->ShieldsEjectMode = std::clamp(this->ShieldsEjectMode, 0, 1);
         this->ShieldsOverruleDelay = std::clamp(this->ShieldsOverruleDelay, 0.f, 15.f);
+        this->ShieldsEndScreenTime = std::clamp(this->ShieldsEndScreenTime, 0.f, 30.f);
         this->ShieldsLobbyCapacity = std::clamp(this->ShieldsLobbyCapacity, 4, 15);
         JSON_TRYGET("AutoOpenDoors", this->AutoOpenDoors);
         JSON_TRYGET("MoveInVentAndShapeshift", this->MoveInVentAndShapeshift);
@@ -1151,10 +1154,12 @@ void Settings::Save() {
                 { "ShieldsRoundGap", this->ShieldsRoundGap },
                 { "ShieldsAnnounce", this->ShieldsAnnounce },
                 { "ShieldsFreezeFarmers", this->ShieldsFreezeFarmers },
+                { "ShieldsForceDrain", this->ShieldsForceDrain },
                 { "ShieldsDrainMode", this->ShieldsDrainMode },
                 { "ShieldsDrainTimer", this->ShieldsDrainTimer },
                 { "ShieldsEjectMode", this->ShieldsEjectMode },
                 { "ShieldsOverruleDelay", this->ShieldsOverruleDelay },
+                { "ShieldsEndScreenTime", this->ShieldsEndScreenTime },
                 { "ShieldsLobbyCapacity", this->ShieldsLobbyCapacity },
                 { "AutoOpenDoors", this->AutoOpenDoors },
                 { "MoveInVentAndShapeshift", this->MoveInVentAndShapeshift },

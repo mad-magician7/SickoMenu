@@ -159,9 +159,11 @@ public:
     float ShieldsLobbySettle = 2.f;        // seconds the lobby has to stay unchanged before a round starts
     int ShieldsRoundGap = 30;              // least seconds between two rounds after a farm round (5s of that until the XP list goes out)
     bool ShieldsAnnounce = true;           // send the drained / patched messages in the lobby chat
+    bool ShieldsForceDrain = false;        // drain the players who hold XP first: players waiting for a turn are ignored until nobody holds XP any more
     bool ShieldsFreezeFarmers = false;     // farm rounds: the impostors and the players they farm on are teleported to a vent and frozen (per client speed 0, like Hydra's Freeze Player)
     int ShieldsLobbyCapacity = 15;         // max players while the lobby waits (4-15); the lobby switches to 15 when a game is started and back when it is over
     int ShieldsEjectMode = 1;              // how the impostor is voted out in a meeting drain round: 0 = the host overrules the meeting (Judge), 1 = everybody votes for him
+    float ShieldsEndScreenTime = 4.f;      // seconds the host stays on the end screen (the XP / level screen) before pressing "next game"; 0 = straight away
     float ShieldsOverruleDelay = 0.3f;     // seconds after the meeting screen is up before the overrule / the votes are sent
     int ShieldsDrainMode = 0;              // how a drain round ends: 0 = with a meeting (the host is the impostor, calls it and votes himself out), 1 = with the 30 second timer
     float ShieldsDrainTimer = 30.f;        // seconds for a timed XP-drain round (30s minimum for XP credit)

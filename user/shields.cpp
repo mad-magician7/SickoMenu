@@ -62,6 +62,9 @@ namespace Shields {
         constexpr float kEndAfterExile = 0.5f;      // the exile screen is over (gameplay is back) this long before the game is ended (lower = faster, higher = more breathing room)
         constexpr float kExileFallback = 1.5f;      // the meeting closed but the exile screen never reported itself: it counts as over this long after the close
         constexpr float kClosedMaxWait = 15.f;      // the meeting closed and the exile screen is still not over after this long: end the game anyway
+        constexpr float kMeetingMinAfterLoad = 22.5f;  // a meeting drain round has to last this long after the game loaded (the rounds that paid XP ended 22s after the load, the ones that ended after 14-15s paid nothing)
+        constexpr float kMeetingMinFromStart = 31.f;   // ... and this long after the round started
+        constexpr float kAfterVotes = 14.f;            // what follows the votes: the results (5s) + the exile screen (8.4s) + the pause before the end
         constexpr float kMeetingCloseWait = 45.f;   // the overrule was sent and the meeting still has not closed after this long (something went wrong): end the game anyway
         constexpr float kNoShieldGiveUp = 15.f;     // a farm round whose impostors have nobody shielded this long after the shields should have started is stuck: it is ended
         constexpr float kLoadGiveUp = 30.f;        // a round whose game has not loaded this long after it started is a black screen (a normal load takes 10-20s): it is ended
@@ -99,6 +102,7 @@ namespace Shields {
             bool SeenInLobby = false;   // was settled in THIS lobby (cleared when a round starts): only then does vanishing count as a real leave
             float PresentFor = 0.f;
             float AbsentFor = 0.f;
+            float FirstSeenAt = 0.f;    // when this player was first seen in this lobby (a player who is new only counts against the lobby capacity)
 
             // level tracking
             int Level = 0;              // displayed level (PlayerLevel + 1) at the last check, 0 = no baseline yet
@@ -121,6 +125,7 @@ namespace Shields {
             bool XpLost = false;        // drained: stays flagged until they really leave and rejoin
             bool Patched = false;       // shows a level above kPatchLevel right now (checked for everybody, farmed or not)
             int32_t PatchedFor = -1;    // the connection the patched message was already sent for
+            bool QueueImp = false;      // set by hand ("Queue impostor"): gets an impostor slot in the next farm round (cleared when that round starts)
             bool ManualPatched = false; // set to "patched" by hand in the host tab: the level does not clear it, choosing another stage does
             bool PatchCheck = false;    // played a round in this lobby and has not been judged since (the level they joined with means nothing: it resets after a round)
             bool PatchReturned = false; // ... and came back (new player object) after that round
@@ -191,6 +196,7 @@ namespace Shields {
         std::deque<ChatItem> s_chat;
         std::vector<std::string> s_nextImps;     // impostors for the next round (keys), recomputed every lobby frame (frozen during the start countdown)
         std::vector<std::string> s_roundImps;    // impostors of the round that is running
+        float s_nextGameAt = -1.f;               // when "next game" is pressed on the end screen (<0: nothing pending)
         std::vector<uint8_t> s_leftIds;          // player ids the game reported as left during this game (their player object can linger a while: they count as gone at once)
         std::vector<std::string> s_roster;       // everybody who was in the round that just ended: the next round waits until all of them are back
 
@@ -230,6 +236,9 @@ namespace Shields {
         float s_meetingSeenAt = -1.f;            // when the meeting screen showed up
         bool s_ejectSent = false;
         float s_ejectAt = 0.f;
+        std::atomic<int> s_lastGrant{ -1 };      // what the server paid the host for the round that just ended (-1 = not reported), set by the game end hook
+        bool s_meetingNoXp = false;              // a meeting drain round paid nothing (too short): the next drain rounds are timed ones
+        std::atomic<float> s_quietUntil{ 0.f };  // somebody left the game: no new teleports / immunity packets until then
         float s_meetingClosedAt = -1.f;          // when the meeting screen closed after the overrule (the exile screen starts there)
         float s_exileOverAt = -1.f;              // when the exile screen was over (gameplay back)
         bool s_exileSeen = false;                // the exile screen showed up after the meeting closed
@@ -513,6 +522,7 @@ namespace Shields {
         // put back right after the options were serialized) and nobody else gets the packet. Unfreezing sends the normal options again.
         // The host itself is only teleported (when he is a target), never frozen.
         constexpr float kFreezeSpeed = 0.1e-10f;    // PlayerSpeedMod a frozen player gets (the same value Hydra uses)
+        constexpr float kFreezeLead = 0.35f;        // the freeze goes out this long before the teleport (a player who is running fights the snap)
         constexpr float kFreezeRefresh = 6.f;       // the freeze is sent again this often (the game itself can hand the options out again)
 
         struct FrozenPlayer {
@@ -522,29 +532,94 @@ namespace Shields {
             bool IsHost = false;
             bool Sent = false;      // the freeze packet went out
             float SentAt = 0.f;
+            bool TpPending = true;  // the teleport has not been sent yet (the player is stopped first, the snap then lands on somebody standing still)
+            bool Arrived = false;   // seen at (near) its vent after the teleport
+            int TpTries = 1;        // teleports sent so far (the first one counts)
+            float TpAt = 0.f;       // when the last teleport went out
         };
         struct ProtSlot { uint8_t Id; int Slot; };
         std::vector<FrozenPlayer> s_frozen;
+        std::vector<std::pair<uint8_t, float>> s_tpPending;   // players waiting to be teleported / frozen: id, when they were first wanted
+        constexpr float kTpHold = 0.45f;     // a new player (a replacement for one who died / left) is protected first, teleported this much later
         std::vector<ProtSlot> s_protSlots;      // the slot a protected player belongs to (stays when other entries come and go)
         bool s_freezeFailLogged = false;
 
-        // The vent of a slot: the first one is the one Hydra's jail uses on every map, the others are quiet corners away from it.
+        // The vent of a slot. All four are close together so the whole farm can be watched on one screen (free cam / zoom), and far enough
+        // from each other that an impostor only reaches the crewmate in its own vent. Skeld: Upper Reactor, Lower Reactor, Lower Engine,
+        // Security. On the other maps the four vents are picked from the real vent positions of the ship: the most compact group of four
+        // that are at least kVentGap apart (the fixed lists below are only used when the positions cannot be read).
         // The ids are the ones of the Spam Vent TP lists (Headquarters starts at 1).
+        struct VentPt { int id; float x; float y; };
+        constexpr int kSlotCount = 4;
+        std::vector<int> s_cluster;                 // the vents picked for the ship that is loaded (empty: none picked)
+        ShipStatus* s_clusterShip = nullptr;
+
+        bool ListVents(std::vector<VentPt>& out) {
+            out.clear();
+            if (Game::pShipStatus == nullptr || *Game::pShipStatus == nullptr) return false;
+            il2cpp::Array<Vent__Array> allVents = (*Game::pShipStatus)->fields._AllVents_k__BackingField;
+            for (auto vent : allVents) {
+                if (vent == nullptr) continue;
+                auto tr = Component_get_transform((Component_1*)vent, NULL);
+                if (tr == nullptr) continue;
+                Vector3 v = Transform_get_position(tr, NULL);
+                out.push_back({ (int)vent->fields.Id, v.x, v.y });
+            }
+            return !out.empty();
+        }
+
+        void PickCluster() {
+            s_cluster.clear();
+            std::vector<VentPt> v;
+            if (!ListVents(v) || (int)v.size() < kSlotCount) return;
+            std::sort(v.begin(), v.end(), [](const VentPt& a, const VentPt& b) { return a.id < b.id; });
+            auto dist = [&](int a, int b) { const float dx = v[a].x - v[b].x, dy = v[a].y - v[b].y; return std::sqrt(dx * dx + dy * dy); };
+            const int n = (int)v.size();
+            const float gaps[] = { 5.f, 3.5f, 2.f, 0.f };
+            for (float gap : gaps) {
+                float best = (std::numeric_limits<float>::max)();
+                int pick[4] = { -1, -1, -1, -1 };
+                for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) for (int c = b + 1; c < n; c++) for (int d = c + 1; d < n; d++) {
+                    const int ix[4] = { a, b, c, d };
+                    float mn = (std::numeric_limits<float>::max)(), mx = 0.f, sum = 0.f;
+                    for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) {
+                        const float dd = dist(ix[i], ix[j]);
+                        mn = (std::min)(mn, dd); mx = (std::max)(mx, dd); sum += dd;
+                    }
+                    if (mn < gap) continue;
+                    const float score = mx + 0.01f * sum;     // the smallest spread wins
+                    if (score < best) { best = score; for (int i = 0; i < 4; i++) pick[i] = ix[i]; }
+                }
+                if (pick[0] >= 0) {
+                    for (int i = 0; i < 4; i++) s_cluster.push_back(v[pick[i]].id);
+                    LOG_DEBUG(std::format("Shields: vents {}, {}, {}, {} picked for the farm (spread {:.1f}, at least {:.1f} apart)", s_cluster[0], s_cluster[1], s_cluster[2], s_cluster[3], best, gap));
+                    return;
+                }
+            }
+        }
+
         int SlotVent(int slot) {
-            static const int kShip[4] = { 12, 8, 11, 9 };      // Lower Navigation, Lower Reactor, Upper Reactor, Lower Engine
+            slot = std::clamp(slot, 0, kSlotCount - 1);
+            if (State.mapType == Settings::MapType::Ship) {
+                static const int kSkeld[4] = { 11, 8, 9, 5 };     // Upper Reactor, Lower Reactor, Lower Engine, Security
+                return kSkeld[slot];
+            }
+            ShipStatus* ship = (Game::pShipStatus != nullptr) ? *Game::pShipStatus : nullptr;
+            if (ship != s_clusterShip) { s_clusterShip = ship; PickCluster(); }
+            if ((int)s_cluster.size() == kSlotCount) return s_cluster[slot];
+
             static const int kHq[4] = { 9, 10, 11, 7 };        // Decontamination, Locker Room, Launchpad, Greenhouse
             static const int kPolus[4] = { 8, 7, 9, 10 };      // Storage, Lava Pool, Right Seismic, Left Seismic
             static const int kAirship[4] = { 7, 8, 9, 0 };     // Right Gap Room, Left Gap Room, Showers, Vault
             static const int kFungle[4] = { 4, 2, 5, 8 };      // Laboratory, Lookout, Reactor, Splash Zone
-            const int* v = kShip;
+            const int* v = kHq;
             switch (State.mapType) {
-            case Settings::MapType::Hq: v = kHq; break;
             case Settings::MapType::Pb: v = kPolus; break;
             case Settings::MapType::Airship: v = kAirship; break;
             case Settings::MapType::Fungle: v = kFungle; break;
             default: break;
             }
-            return v[std::clamp(slot, 0, 3)];
+            return v[slot];
         }
 
         // Layout of an il2cpp List<T> / T[] (64 bit): the generated types do not define the list of the game's logic components.
@@ -634,9 +709,25 @@ namespace Shields {
             if (p.isHost) State.AntiExploit_IsTeleportingSelf = true;
         }
 
+        // Where a vent of the map is (the player's teleport target); false when the ship or the vent is not there.
+        bool VentPosition(int ventId, float& x, float& y) {
+            std::vector<VentPt> v;
+            if (!ListVents(v)) return false;
+            for (const auto& e : v) if (e.id == ventId) { x = e.x; y = e.y; return true; }
+            return false;
+        }
+
+        // A boot from a vent is only a message: it is lost now and then (a player who was walking when it arrived, a busy connection), and
+        // the player is then frozen where he stood. The position the host sees is compared with the vent a second after every teleport and
+        // the teleport is sent again (a few times at most) when the player is not there.
+        constexpr float kTpCheckAfter = 1.2f;     // seconds after a teleport before the position is checked
+        constexpr float kTpNearDistance = 3.f;    // closer than this to the vent counts as arrived
+        constexpr int kTpMaxTries = 5;
+
         // Everybody who is frozen is let go (the round ends, the automation stops, the toggle goes off, a protected player was taken off).
         void SendUnfreeze(const FrozenPlayer& f) {
             if (f.IsHost || !f.Sent || !IsInGame()) return;
+            if (IdIn(s_leftIds, f.Id)) return;   // the game already reported them as left: nothing to send to a connection that is gone
             for (auto pc : GetAllPlayerControl()) {   // only when that connection is still in the game
                 if (pc == nullptr) continue;
                 auto pd = GetPlayerData(pc);
@@ -650,6 +741,62 @@ namespace Shields {
             if (!s_frozen.empty()) LOG_DEBUG(std::format("Shields: {} frozen player(s) released", s_frozen.size()));
             s_frozen.clear();
             s_protSlots.clear();
+            s_tpPending.clear();
+        }
+
+        // Venting is off while Shields runs a game: an impostor who vents leaves the farm (State.DisableVents boots impostors out of vents).
+        bool s_ventsForced = false;
+        bool s_ventsBefore = false;
+        void VentBlock(bool on) {
+            if (on && !s_ventsForced) { s_ventsBefore = State.DisableVents; State.DisableVents = true; s_ventsForced = true; }
+            else if (!on && s_ventsForced) { State.DisableVents = s_ventsBefore; s_ventsForced = false; }
+        }
+
+        // The "Kill Immunity" of the Players tab (the vent trick, not the angel shields): every player of the game who is not an impostor and not
+        // one of the players being farmed on holds it, so no impostor can kill anybody but the player in its own vent. A player who becomes a
+        // target (he gets the angel shield and is teleported to an impostor) loses it first: the impostor has to farm on the shield.
+        std::vector<uint8_t> s_immune;
+        float s_immuneAt = 0.f;
+        constexpr float kLeaveQuiet = 1.5f;        // seconds after a player left in which no teleport / freeze / immunity packet goes out
+        constexpr float kImmuneGap = 0.1f;          // seconds between two grants (every one is a message)
+
+        void ReleaseImmunity() {
+            for (auto id : s_immune) {
+                auto& v = State.KillImmunePlayers;
+                v.erase(std::remove(v.begin(), v.end(), id), v.end());
+            }
+            s_immune.clear();
+        }
+
+        void ImmunityTick(const std::vector<Live>& snap, float now, bool targetsKnown) {
+            if (!IsInGame()) return;
+            auto wanted = [&](const Live& p) {
+                if (p.pd->fields.IsDead || p.pd->fields.Disconnected) return false;
+                if (KeyIn(s_roundImps, p.key) || PlayerIsImpostor(p.pd)) return false;
+                if (targetsKnown && IdIn(State.KeepProtectedPlayers, p.pc->fields.PlayerId)) return false;
+                return true;
+                };
+            // taken away: a target now, dead, or gone
+            for (auto it = s_immune.begin(); it != s_immune.end();) {
+                const Live* lp = nullptr;
+                for (const auto& p : snap) if (p.pc->fields.PlayerId == *it) { lp = &p; break; }
+                if (lp != nullptr && wanted(*lp)) { ++it; continue; }
+                auto& v = State.KillImmunePlayers;
+                v.erase(std::remove(v.begin(), v.end(), *it), v.end());
+                if (lp != nullptr && !lp->pd->fields.IsDead && !lp->pd->fields.Disconnected) SendKillImmuneToggle(false, lp->pc);
+                it = s_immune.erase(it);
+            }
+            // given: one every kImmuneGap
+            if (now - s_immuneAt < kImmuneGap) return;
+            for (const auto& p : snap) {
+                const uint8_t id = p.pc->fields.PlayerId;
+                if (IdIn(s_immune, id) || !wanted(p)) continue;
+                if (!p.isHost && !IdIn(State.KillImmunePlayers, id)) State.KillImmunePlayers.push_back(id);   // the list keeps it up after vent / meeting events
+                SendKillImmuneToggle(true, p.pc);
+                s_immune.push_back(id);
+                s_immuneAt = now;
+                return;
+            }
         }
 
         void RemoveFromList(uint8_t id) {
@@ -659,10 +806,22 @@ namespace Shields {
 
         void ReleaseTargets() {
             ReleaseFreeze();   // whoever was frozen can move again
+            ReleaseImmunity();
+            VentBlock(false);
             for (auto id : s_targets) RemoveFromList(id);
             s_targets.clear();
             s_userRemoved.clear();
             s_protectStarted = false;
+        }
+
+        // Does the impostor of this slot (its place in the round's impostor list) still farm: in the game, alive, not done?
+        bool ImpSlotActive(size_t slot, const std::vector<Live>& snap) {
+            if (slot >= s_roundImps.size() || slot >= (size_t)kMaxProtects) return false;
+            for (const auto& p : snap) {
+                if (p.isHost || p.key != s_roundImps[slot]) continue;
+                return !p.pd->fields.IsDead && !KeyIn(s_killedImps, p.key);
+            }
+            return false;   // left the game (the snapshot leaves out players the game reported as left)
         }
 
         // Keeps one crewmate in the Give Kill Immunity list per impostor and never more than kMaxProtects. A slot only moves to
@@ -684,7 +843,11 @@ namespace Shields {
                 if (KeyIn(s_roundImps, p.key) || PlayerIsImpostor(p.pd)) { impsAlive++; continue; }
                 candidates.push_back(&p);
             }
-            const int wanted = (std::min)(kMaxProtects, impsAlive);
+            // one crewmate per impostor who still farms (an impostor who left, died or is done has no crewmate any more)
+            int farming = 0;
+            for (size_t i = 0; i < s_roundImps.size() && i < (size_t)kMaxProtects; i++)
+                if (ImpSlotActive(i, snap)) farming++;
+            const int wanted = (std::min)(kMaxProtects, s_roundImps.empty() ? impsAlive : farming);
             // the host is only a target when the other crewmates cannot cover every impostor (2 or 4 players, ...)
             if (host != nullptr && alive(*host) && (int)candidates.size() < wanted) candidates.push_back(host);
             std::sort(candidates.begin(), candidates.end(), [](const Live* a, const Live* b) { return a->pc->fields.PlayerId < b->pc->fields.PlayerId; });
@@ -717,10 +880,18 @@ namespace Shields {
                 it = s_targets.erase(it);
             }
 
-            // 2. too many (an impostor left, or somebody was added by hand): drop our newest ones
+            // 2. too many (an impostor left, or somebody was added by hand): the ones whose impostor is gone go first (their vent has
+            //    nobody to farm on them any more), then our newest ones
             while (!s_targets.empty() && ((int)State.KeepProtectedPlayers.size() > kMaxProtects || (int)s_targets.size() > wanted)) {
-                RemoveFromList(s_targets.back());
-                s_targets.pop_back();
+                size_t drop = s_targets.size() - 1;
+                for (size_t k = 0; k < s_targets.size(); k++) {
+                    int slot = -1;
+                    for (const auto& e : s_protSlots) if (e.Id == s_targets[k]) slot = e.Slot;
+                    if (slot >= 0 && !ImpSlotActive((size_t)slot, snap)) { drop = k; break; }
+                }
+                LOG_DEBUG(std::format("Shields: too many players protected - player {} taken off", (int)s_targets[drop]));
+                RemoveFromList(s_targets[drop]);
+                s_targets.erase(s_targets.begin() + (std::ptrdiff_t)drop);
             }
 
             // 3. free slots go to the next crewmate in line (entries added by hand count as taken slots)
@@ -764,6 +935,12 @@ namespace Shields {
                 if (lp == nullptr) continue;
                 int slot = -1;
                 for (const auto& e : s_protSlots) if (e.Id == id) slot = e.Slot;
+                if (slot >= 0 && !slotActive[slot]) {
+                    // his impostor left / died / is done: he joins an impostor who has nobody (his vent has nobody to farm on him)
+                    s_protSlots.erase(std::remove_if(s_protSlots.begin(), s_protSlots.end(), [&](const ProtSlot& e) { return e.Id == id; }), s_protSlots.end());
+                    LOG_DEBUG(std::format("Shields: the impostor of slot {} is gone - player {} moves to another impostor", slot, (int)id));
+                    slot = -1;
+                }
                 if (slot < 0) {
                     for (int s = 0; s < kMaxProtects && slot < 0; s++) {
                         if (!slotActive[s]) continue;
@@ -772,7 +949,7 @@ namespace Shields {
                         if (!used) slot = s;
                     }
                     for (int s = 0; s < kMaxProtects && slot < 0; s++) if (slotActive[s]) slot = s;
-                    if (slot < 0) slot = 0;
+                    if (slot < 0) continue;   // no impostor farms any more: nobody to be teleported to
                     s_protSlots.push_back({ id, slot });
                 }
                 want.push_back({ lp, slot });
@@ -788,26 +965,105 @@ namespace Shields {
             }
 
             // new players (or a player whose slot changed) are teleported and frozen, the others get the freeze again now and then
+            // (pending entries of players that are not wanted any more are dropped)
+            s_tpPending.erase(std::remove_if(s_tpPending.begin(), s_tpPending.end(), [&](const std::pair<uint8_t, float>& e) {
+                for (const auto& w : want) if (w.p->pc->fields.PlayerId == e.first) return false;
+                return true; }), s_tpPending.end());
             for (const auto& w : want) {
                 const uint8_t id = w.p->pc->fields.PlayerId;
                 FrozenPlayer* f = nullptr;
                 for (auto& e : s_frozen) if (e.Id == id) { f = &e; break; }
                 const int32_t cid = w.p->clientId;
                 if (f == nullptr || f->ClientId != cid || f->Slot != w.slot) {
+                    // The Give Kill Immunity of a new player starts the moment he is on the list. The teleport waits a moment so the shield is
+                    // already on him when he lands next to an impostor (a replacement used to be killed right on arrival, one after the other).
+                    float since = now;
+                    bool known = false;
+                    for (const auto& e : s_tpPending) if (e.first == id) { since = e.second; known = true; break; }
+                    if (!known) s_tpPending.emplace_back(id, now);
+                    if (now - since < kTpHold) continue;
+                    s_tpPending.erase(std::remove_if(s_tpPending.begin(), s_tpPending.end(), [&](const std::pair<uint8_t, float>& e) { return e.first == id; }), s_tpPending.end());
                     if (f == nullptr) { s_frozen.emplace_back(); f = &s_frozen.back(); }
                     f->Id = id;
                     f->ClientId = cid;
                     f->Slot = w.slot;
                     f->IsHost = w.p->isHost;
-                    TeleportToSlot(*w.p, w.slot);
+                    f->Arrived = false;
+                    f->TpPending = true;
+                    f->TpTries = 0;
+                    f->TpAt = f->IsHost ? now : now + kFreezeLead;
                     f->Sent = !f->IsHost && SendOptionsTo(cid, true);
                     f->SentAt = f->Sent ? now : now - kFreezeRefresh + 1.f;   // a packet that could not go out is tried again in a second
                     LOG_DEBUG(std::format("Shields: {} is {} at vent {} (slot {})", w.p->name, f->IsHost ? "teleported" : "teleported and frozen", SlotVent(w.slot), w.slot));
                 }
-                else if (!f->IsHost && now - f->SentAt >= kFreezeRefresh) {
+                else if (f->TpPending) {
+                    if (now >= f->TpAt) {
+                        f->TpPending = false;
+                        f->TpTries = 1;
+                        f->TpAt = now;
+                        TeleportToSlot(*w.p, w.slot);
+                    }
+                }
+                else if (!f->Arrived && f->TpTries <= kTpMaxTries && now - f->TpAt >= kTpCheckAfter && !w.p->pd->fields.Disconnected && !IdIn(s_leftIds, id)) {
+                    float vx = 0.f, vy = 0.f;
+                    if (VentPosition(SlotVent(w.slot), vx, vy) && w.p->pc != nullptr) {
+                        Vector2 pos = PlayerControl_GetTruePosition(w.p->pc, NULL);
+                        const float dx = pos.x - vx, dy = pos.y - vy;
+                        if (dx * dx + dy * dy <= kTpNearDistance * kTpNearDistance) {
+                            f->Arrived = true;
+                        }
+                        else if (f->TpTries < kTpMaxTries) {
+                            f->TpTries++;
+                            f->TpAt = now;
+                            TeleportToSlot(*w.p, w.slot);
+                            LOG_DEBUG(std::format("Shields: {} is not at vent {} yet - teleported again ({}/{})", w.p->name, SlotVent(w.slot), f->TpTries, kTpMaxTries));
+                        }
+                        else {
+                            f->TpTries++;   // gave up (a client that ignores boots from a vent): the freeze alone stays
+                            LOG_DEBUG(std::format("Shields: {} did not arrive at vent {} after {} teleports", w.p->name, SlotVent(w.slot), kTpMaxTries));
+                        }
+                    }
+                    else f->TpAt = now;
+                }
+                if (!f->IsHost && now - f->SentAt >= kFreezeRefresh) {
                     f->Sent = SendOptionsTo(cid, true) || f->Sent;
                     f->SentAt = now;
                 }
+            }
+        }
+
+        // From the moment the round starts until the shields do (kProtectStartDelay after the game has loaded), everybody but the host is frozen where
+        // he stands: players with a fast PC load first and would otherwise run off before the teleports. FreezeTick takes the entries over
+        // when it starts (the players it wants are teleported, everybody else is let go again). Players who are still loading may miss the
+        // first packet, so it goes out again every kEarlyRefresh seconds until then; one packet per kEarlyGap.
+        constexpr float kEarlyGap = 0.12f;
+        constexpr float kEarlyRefresh = 2.5f;
+        constexpr float kEarlyRetry = 0.5f;         // a packet that could not go out (the game's options are not there yet)
+        float s_earlyAt = 0.f;
+
+        void EarlyFreezeTick(const std::vector<Live>& snap, float now) {
+            if (!State.ShieldsFreezeFarmers || now - s_earlyAt < kEarlyGap) return;
+            for (const auto& p : snap) {
+                if (p.isHost || p.clientId < 0 || p.pd->fields.IsDead || p.pd->fields.Disconnected) continue;
+                const uint8_t id = p.pc->fields.PlayerId;
+                FrozenPlayer* f = nullptr;
+                for (auto& e : s_frozen) if (e.Id == id) { f = &e; break; }
+                if (f == nullptr) {
+                    s_frozen.emplace_back();
+                    f = &s_frozen.back();
+                    f->Id = id;
+                    f->ClientId = p.clientId;
+                    f->Slot = -1;               // no vent yet: FreezeTick gives the players it wants one
+                    f->IsHost = false;
+                    f->Sent = false;
+                    f->SentAt = now - kEarlyRetry;
+                }
+                else if (f->ClientId != p.clientId) { f->ClientId = p.clientId; f->Sent = false; f->SentAt = now - kEarlyRetry; }
+                if (now - f->SentAt < (f->Sent ? kEarlyRefresh : kEarlyRetry)) continue;
+                f->Sent = SendOptionsTo(p.clientId, true) || f->Sent;
+                f->SentAt = now;
+                s_earlyAt = now;
+                return;   // one packet per call
             }
         }
 
@@ -855,6 +1111,7 @@ namespace Shields {
             s_killedImps.clear();
             s_killVoided = 0;
             s_roundVoid = false;
+            s_meetingNoXp = false;
             s_outSince = -1.f;
             s_chatWaitSince = -1.f;
             s_rejoinHoldUntil = 0.f;
@@ -940,6 +1197,7 @@ namespace Shields {
                     s_players.emplace_back();
                     t = &s_players.back();
                     t->Key = p.key;
+                    t->FirstSeenAt = Now();
                     changed = true;
                 }
                 t->Name = p.name;
@@ -1180,6 +1438,19 @@ namespace Shields {
                 shortRound = true;
                 LOG_INFO(std::format("Shields: the drain round ended without a meeting vote ({}) - nobody is judged, the drain is tried again", s_loadedAt < 0.f ? "the game never loaded" : "the meeting never happened"));
             }
+            if (meetingRoundWas && ejectWasSent && s_loadedAt >= 0.f) {
+                // A meeting drain round only counts when the server paid XP for it. The game pays nothing for a game that was too short
+                // (the XP screen does not even show), and nobody's XP was drained then: nobody is judged for the round.
+                const int paid = s_lastGrant.load();
+                const float fromStart = (std::max)(0.f, s_lastGameTick - s_roundStartedAt);
+                const bool noXp = paid >= 0 ? (paid == 0) : (fromStart + 0.5f < kMinFarmSeconds);
+                if (noXp) {
+                    shortRound = true;
+                    s_meetingNoXp = true;
+                    LOG_INFO(std::format("Shields: the meeting drain round paid no XP ({}, {:.0f}s long) - nobody is judged for it; the next drain rounds are timed ones",
+                        paid >= 0 ? "the server granted 0" : "too short", fromStart));
+                }
+            }
             if (!meetingRoundWas) {
                 const float endAt = endWasSent ? s_endSentAt : s_lastGameTick;
                 const float played = s_loadedAt >= 0.f ? (std::max)(0.f, endAt - s_loadedAt) : 0.f;
@@ -1236,7 +1507,7 @@ namespace Shields {
         // own before the vote): then the game ends by itself after the vote (Disable Game Ending is let off for that round). With fewer the round stays a timed one: the game is kept
         // alive (nothing ends it) and the timer ends it, as before. The round that only keeps an empty lobby alive is a timed one too.
         bool WantsMeetingDrain(size_t lobbySize) {
-            return s_stage == Stage::Drain && !s_keepAlive && State.ShieldsDrainMode == 0 && (int)lobbySize >= kMeetingMinPlayers;
+            return s_stage == Stage::Drain && !s_keepAlive && !s_meetingNoXp && State.ShieldsDrainMode == 0 && (int)lobbySize >= kMeetingMinPlayers;
         }
 
         void ApplyRoles(const std::vector<Live>& snap) {
@@ -1265,7 +1536,9 @@ namespace Shields {
             s_nextImps.clear();
             std::vector<Tracked*> pending;
             for (auto& t : s_players)
-                if (t.Present && CanFarm(t)) pending.push_back(&t);
+                if (t.Present && CanFarm(t) && t.QueueImp) pending.push_back(&t);   // queued by hand: they take their slots first
+            for (auto& t : s_players)
+                if (t.Present && CanFarm(t) && !t.QueueImp) pending.push_back(&t);
             const int k = (std::min)((int)pending.size(), FullRoundImps(total));
             for (int i = 0; i < k; i++) s_nextImps.push_back(pending[i]->Key);
         }
@@ -1360,15 +1633,27 @@ namespace Shields {
             // In a small lobby (4 players or fewer, you included) there is no waiting for a partner: a single player waiting for a turn
             // is farmed alone (1 impostor) instead of draining the players who hold XP first.
             const int groupMin = lobbySize <= kSmallLobby ? 1 : (std::min)(ideal, lobbySize >= kBigLobby ? 3 : 2);
-            int drainCount = 0, presentDrained = 0, pendingCount = 0, awaiting = 0;
+            int drainCount = 0, presentDrained = 0, pendingCount = 0, awaiting = 0, queuedCount = 0;
             for (const auto& t : s_players) {
                 if (InDrainSet(t)) drainCount++;
                 if (t.Present && t.XpLost) presentDrained++;
                 if (t.Present && CanFarm(t)) pendingCount++;
+                if (t.Present && CanFarm(t) && t.QueueImp) queuedCount++;
                 if (!t.Present && CanFarm(t) && t.AbsentFor < giveUp) awaiting++;   // has not farmed yet and is only just gone (rejoining)
             }
 
+            // Force Drain: the players who hold XP are drained first, whoever is waiting for a turn (queued impostors included) has to wait
+            const bool forceDrain = State.ShieldsForceDrain;
+
             if (s_stage == Stage::Farm) {
+                if (forceDrain && drainCount > 0) {
+                    s_nextImps.clear();
+                    s_stage = Stage::Drain;
+                    s_drainStarted = true;
+                    LOG_DEBUG(std::format("Shields: Force Drain - draining {} player(s) first, {} waiting for a turn", drainCount, pendingCount));
+                    s_status = "Force Drain: draining the players who hold XP first";
+                    return;
+                }
                 if (pendingCount == 0) {
                     s_nextImps.clear();
                     if (awaiting > 0) {
@@ -1395,7 +1680,7 @@ namespace Shields {
                 // After the first pass (everybody had a turn) somebody is waiting for a turn alone while others still hold XP: drain
                 // first, so one more player drains and the two farm together. During the first pass the players left over (the last
                 // group) are farmed right away, a 4 player lobby is 2 impostors, then 1.
-                if (s_drainStarted && pendingCount < groupMin && drainCount > 0) {
+                if (s_drainStarted && pendingCount < groupMin && drainCount > 0 && queuedCount == 0) {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
                     LOG_DEBUG(std::format("Shields: {} player(s) waiting for a turn, {} needed - draining first", pendingCount, groupMin));
@@ -1413,7 +1698,7 @@ namespace Shields {
 
             // ---- drain stage (nobody is impostor)
             s_nextImps.clear();
-            if (pendingCount >= groupMin || (pendingCount > 0 && drainCount == 0)) {
+            if ((!forceDrain || drainCount == 0) && (pendingCount >= groupMin || queuedCount > 0 || (pendingCount > 0 && drainCount == 0))) {
                 // enough players are waiting for a turn (drained players came back), or nobody holds XP any more: farm again, with as
                 // many impostors as fit
                 s_stage = Stage::Farm;
@@ -1569,6 +1854,7 @@ namespace Shields {
                 if (s_stage == Stage::Farm && KeyIn(s_roundImps, p.key)) {
                     t->HadImpostor = true;
                     t->ImpThisRound = true;
+                    t->QueueImp = false;
                 }
             }
         }
@@ -1586,6 +1872,8 @@ namespace Shields {
             s_meetingCalls = 0;
             s_meetingSeenAt = -1.f;
             s_ejectSent = false;
+            s_lastGrant.store(-1);
+            s_quietUntil.store(0.f);
             s_meetingClosedAt = -1.f;
             s_exileOverAt = -1.f;
             s_exileSeen = false;
@@ -1698,26 +1986,35 @@ namespace Shields {
                     s_meetingSeenAt = now;
                     LOG_DEBUG(std::format("Shields: the meeting is up {:.1f}s after the game loaded", now - s_loadedAt));
                 }
-                if (now - s_meetingSeenAt >= (std::clamp)(State.ShieldsOverruleDelay, 0.f, 15.f)) {
-                    // The impostor, the host, is voted out: either everybody votes for him (the game's own votes) or the host overrules the
-                    // meeting like a Judge (Eject By). The game ends afterwards.
-                    if (State.ShieldsEjectMode == 1) {
-                        PlayerControl* hostPc = nullptr;
-                        for (const auto& p : snap) if (p.isHost) hostPc = p.pc;
-                        if (hostPc != nullptr) {
-                            for (const auto& p : snap) State.rpcQueue.push(new RpcVotePlayer(p.pc, hostPc));
-                            LOG_DEBUG(std::format("Shields: everybody votes for the impostor ({} votes)", snap.size()));
-                        }
-                        else State.rpcQueue.push(new ShieldsEjectHost());
+                // The meeting is left to run its own time first (the discussion / voting countdown on the screen): the votes only go out when the
+                // round will have lasted long enough to pay XP once the results, the exile screen and the end have followed (a round that is
+                // over 14-15s after the load pays nothing). Overrule Delay can only make it later.
+                const float voteAt = (std::max)({ s_meetingSeenAt + (std::clamp)(State.ShieldsOverruleDelay, 0.f, 15.f),
+                                                  s_loadedAt + kMeetingMinAfterLoad - kAfterVotes,
+                                                  s_roundStartedAt + kMeetingMinFromStart - kAfterVotes });
+                if (now >= voteAt) {
+                    // The impostor, the host, is voted out: everybody votes for him (the game's own votes, like real players). The overrule
+                    // (RpcVotingComplete) is not used any more: it needs the list of votes, which cannot be handed over from here, so the game
+                    // threw an exception ("Exception occurred in InnerNetClient_Update") and the meeting just ran out its own timer.
+                    PlayerControl* hostPc = nullptr;
+                    for (const auto& p : snap) if (p.isHost) hostPc = p.pc;
+                    if (hostPc != nullptr) {
+                        for (const auto& p : snap) State.rpcQueue.push(new RpcVotePlayer(p.pc, hostPc));
+                        LOG_DEBUG(std::format("Shields: everybody votes for the impostor ({} votes), {:.1f}s after the meeting came up", snap.size(), now - s_meetingSeenAt));
                     }
-                    else {
-                        State.rpcQueue.push(new ShieldsEjectHost());
-                        LOG_DEBUG("Shields: overruling the meeting - the impostor is voted out");
-                    }
+                    else State.rpcQueue.push(new ShieldsEjectHost());
                     s_ejectSent = true;
                     s_ejectAt = now;
                     s_phase = Phase::Ending;
                 }
+                return;
+            }
+            if (s_meetingSeenAt >= 0.f) {
+                // the meeting ran out its own timer before the votes went out: the game has counted the result itself, the rest is the same
+                LOG_DEBUG("Shields: the meeting closed by itself before the votes - waiting for the exile screen");
+                s_ejectSent = true;
+                s_ejectAt = now;
+                s_phase = Phase::Ending;
                 return;
             }
             // The meeting is called Meeting Delay seconds after the game has loaded (calling it right away glitched the game).
@@ -1752,6 +2049,37 @@ namespace Shields {
 
         // While the automation is not running (or is paused) the lobby is still followed, so the host tab lists the players and their
         // stages can be set by hand before the automation is started. Nothing is decided or sent from here.
+        // The server does not keep the lobby at Lobby Capacity by itself (players kept joining a full lobby, also while the automation was
+        // paused), so the host does it: while the lobby holds more players than the capacity, the newest NEW player (never seen in this lobby
+        // before the capacity was set, not in the last round, not part of the cycle) is kicked at once. So when the lobby is full of new
+        // players and somebody who farmed comes back, the newest new player makes room for him. Players who were in already, the ones who
+        // come back after a round and everybody who farmed are never touched.
+        constexpr float kKickGap = 0.6f;     // a player who farmed gets his seat at once; the kicks are only this far apart
+        float s_kickAt = -10.f;
+        int s_enfCap = -1;
+        float s_enfSince = 0.f;
+
+        void EnforceCapacity(const std::vector<Live>& snap, float now) {
+            if (!IsInLobby() || s_phase == Phase::Countdown || *Game::pAmongUsClient == nullptr) return;
+            const int cap = (std::clamp)(State.ShieldsLobbyCapacity, 4, 15);
+            if (cap != s_enfCap) { s_enfCap = cap; s_enfSince = now; }   // players who were in when it was set stay
+            if ((int)snap.size() <= cap || now - s_kickAt < kKickGap) return;
+            const Live* victim = nullptr;
+            float newest = -1.f;
+            for (const auto& p : snap) {
+                if (p.isHost || p.clientId < 0) continue;
+                const Tracked* t = Find(p.key);
+                if (t == nullptr) continue;
+                if (KeyIn(s_roster, p.key) || t->HadImpostor || t->ImpThisRound || t->XpLost || t->Patched || t->NeedsCheck || t->QueueImp) continue;
+                if (t->FirstSeenAt < s_enfSince) continue;
+                if (t->FirstSeenAt > newest) { newest = t->FirstSeenAt; victim = &p; }
+            }
+            if (victim == nullptr) return;
+            LOG_INFO(std::format("Shields: the lobby is full ({}/{}) - {} was kicked", (int)snap.size(), cap, victim->name));
+            InnerNetClient_KickPlayer((InnerNetClient*)(*Game::pAmongUsClient), victim->clientId, false, NULL);
+            s_kickAt = now;
+        }
+
         void Observe(float dt) {
             if (!State.Shields || State.PanicMode || State.AutoLevelFarmActive || !IsHost()) return;
             const bool inLobby = IsInLobby();
@@ -1766,6 +2094,7 @@ namespace Shields {
             SyncTracked(snap, dt, inLobby);
             ApplyReports();
             for (auto& t : s_players) UpdateShown(t);
+            if (inLobby) EnforceCapacity(snap, Now());
         }
 
         // The lobby holds Lobby Capacity players while it waits, and 15 (more rate limit for the game) from the moment the game is started
@@ -1779,7 +2108,8 @@ namespace Shields {
         void CapacityTick(float now, bool inLobby, bool inGame) {
             if (!GameOptions().HasOptions()) return;
             const int lobbyCap = (std::clamp)(State.ShieldsLobbyCapacity, 4, 15);
-            const int want = (inGame || s_phase == Phase::Countdown) ? 15 : lobbyCap;
+            // The capacity stays at the lobby value, also when a game starts (it used to go up to 15 for the game's rate limit).
+            const int want = lobbyCap;
             if (want == s_capWant && now - s_capCheckedAt < 1.f) return;   // a change of what it should be is applied at once, otherwise it is checked every second
             s_capWant = want;
             s_capCheckedAt = now;
@@ -1851,6 +2181,7 @@ namespace Shields {
                 s_status = "Paused";
                 s_wantStart = false;
                 if (!s_frozen.empty()) ReleaseFreeze();   // a paused automation does not keep anybody frozen
+                VentBlock(false);
                 if (!inGame) s_phase = Phase::Idle;
                 Observe(dt);
                 return;
@@ -1858,11 +2189,14 @@ namespace Shields {
 
             if (inLobby) {
                 s_leftIds.clear();   // ids are handed out again in the lobby
+                s_clusterShip = nullptr;   // the next game has a ship of its own
+                VentBlock(false);
                 if (s_inRound) FinishRound(now);   // before the sync, so a player who is already back counts as having rejoined
                 if (s_phase == Phase::Idle || s_phase == Phase::InRound || s_phase == Phase::Ending) s_phase = Phase::WaitingForPlayers;
 
                 const auto snap = Snapshot();
                 if (SyncTracked(snap, dt, true)) s_lastChangeAt = now;
+                EnforceCapacity(snap, now);
                 ApplyReports();
                 ProcessChecks(now);
                 UpdateWaits(now);
@@ -1888,6 +2222,7 @@ namespace Shields {
             if (!s_inRound) StartRound(now, snap);
             s_lastGameTick = now;
             FlagGameLeavers(now);
+            if (s_loadedAt < 0.f && !s_meetingRound && s_stage == Stage::Farm && !s_endSent) EarlyFreezeTick(snap, now);   // frozen from the round start on
             if (s_loadedAt < 0.f) {
                 // Drain rounds count as loaded the moment the game has loaded (the "waiting for players" screen is over, the role screen is
                 // about to show): the quick round ends right there, nothing waits for the intro. Farm rounds count from the moment the host
@@ -1916,9 +2251,17 @@ namespace Shields {
             }
 
             const bool farm = (s_stage == Stage::Farm);
+            VentBlock(true);   // nobody vents out of the farm
             if (farm && !s_endSent && (now - s_loadedAt) >= kProtectStartDelay) {
-                ProtectTick(snap);
-                FreezeTick(snap, now);   // the impostors and the players they farm on are teleported to a vent and frozen (Freeze Farmers)
+                ProtectTick(snap);   // the list itself is kept right at once (the shields go on)
+                if (now >= s_quietUntil.load()) {   // ... the packets about players wait until the game has finished removing the one who left
+                    ImmunityTick(snap, now, true);   // everybody who is not farmed on is kill immune
+                    FreezeTick(snap, now);   // the impostors and the players they farm on are teleported to a vent and frozen (Freeze Farmers)
+                }
+            }
+            else if (farm && !s_endSent) {
+                ImmunityTick(snap, now, false);   // before the shields start nobody can be killed either
+                EarlyFreezeTick(snap, now);       // ... and nobody moves
             }
             if (farm && !s_endSent && (now - s_loadedAt) >= kProtectStartDelay + kNoShieldGiveUp && State.KeepProtectedPlayers.empty()) {
                 // the game did not start well: impostors and somebody to farm on are there, but nobody is protected (nothing the shields can fix)
@@ -1989,9 +2332,34 @@ namespace Shields {
         return false;
     }
 
+    void OnEndScreen(EndGameManager* mgr) {
+        try {
+            std::lock_guard<std::mutex> lock(s_mtx);
+            if (mgr == nullptr || mgr->fields.Navigation == nullptr) return;
+            const float wait = (std::clamp)(State.ShieldsEndScreenTime, 0.f, 30.f);
+            if (wait <= 0.f) { EndGameNavigation_NextGame(mgr->fields.Navigation, NULL); return; }
+            s_nextGameAt = Now() + wait;
+            LOG_DEBUG(std::format("Shields: end screen up - next game in {:.1f}s", wait));
+        }
+        catch (...) {
+            LOG_ERROR("Exception occurred in Shields::OnEndScreen");
+        }
+    }
+
     void Update() {
         try {
             std::lock_guard<std::mutex> lock(s_mtx);
+            if (s_nextGameAt >= 0.f && Now() >= s_nextGameAt) {
+                s_nextGameAt = -1.f;
+                // the screen is looked up again (it may be gone: the host left the end screen another way)
+                static std::string egmName = translate_type_name("EndGameManager, Assembly-CSharp");
+                Type* egmType = Type_GetType(convert_to_string(egmName), NULL);
+                Object_1__Array* egm = egmType != nullptr ? (Object_1__Array*)Object_1_FindObjectsOfType(egmType, NULL) : nullptr;
+                if (egm != nullptr && egm->max_length > 0) {
+                    EndGameManager* mgr = (EndGameManager*)egm->vector[0];
+                    if (mgr != nullptr && mgr->fields.Navigation != nullptr) EndGameNavigation_NextGame(mgr->fields.Navigation, NULL);
+                }
+            }
             UpdateLocked();
         }
         catch (...) {
@@ -2048,9 +2416,14 @@ namespace Shields {
     // Called by the AmongUsClient.OnPlayerLeft hook the moment the game reports that somebody left. In a running game the player counts as gone
     // right away (the game keeps their player object a little while and does not always flag it as disconnected at once), and a slot of
     // Give Kill Immunity that was theirs is freed, so ProtectTick gives it to another crewmate on its next run.
+    void OnXpGrant(int grantedXp) {
+        s_lastGrant.store(grantedXp);
+    }
+
     void OnPlayerLeft(uint8_t playerId) {
         if (!State.Shields || !State.ShieldsRunning || !IsHost() || !IsInGame()) return;
         if (!IdIn(s_leftIds, playerId)) s_leftIds.push_back(playerId);
+        s_quietUntil.store(Now() + kLeaveQuiet);   // the game is tearing the player's objects down: no new packets about players for a moment
         auto& v = State.KeepProtectedPlayers;
         const auto before = v.size();
         v.erase(std::remove(v.begin(), v.end(), playerId), v.end());
@@ -2129,6 +2502,7 @@ namespace Shields {
         t->Patched = false;
         t->PatchedFor = -1;
         t->WentAway = false;
+        t->QueueImp = false;
 
         switch (stage) {
         case PlayerStage::Waiting:      // has not had a turn: gets one
@@ -2154,8 +2528,14 @@ namespace Shields {
             t->ManualPatched = true;
             t->PatchedFor = t->ClientId;   // no message for this one
             break;
+        case PlayerStage::QueueImp:     // waiting for a turn, and first in line: one of the impostor slots of the next farm round is theirs
+            t->HadImpostor = false;
+            t->Armed = false;
+            t->Best = 0;
+            t->QueueImp = true;
+            break;
         }
-        static const char* kNames[] = { "waiting for a turn", "holds XP (draining)", "drained", "patched" };
+        static const char* kNames[] = { "waiting for a turn", "holds XP (draining)", "drained", "patched", "queued as impostor" };
         LOG_INFO(std::format("Shields: {} set to \"{}\" by hand", t->Name, kNames[(int)stage]));
     }
 
@@ -2193,7 +2573,7 @@ namespace Shields {
         for (const auto& t : s_players) {
             Row r;
             r.Key = t.Key;
-            r.Stage = t.Patched ? PlayerStage::Patched : t.XpLost ? PlayerStage::Drained : t.HadImpostor ? PlayerStage::Draining : PlayerStage::Waiting;
+            r.Stage = t.Patched ? PlayerStage::Patched : t.XpLost ? PlayerStage::Drained : t.QueueImp ? PlayerStage::QueueImp : t.HadImpostor ? PlayerStage::Draining : PlayerStage::Waiting;
             r.Name = t.Name;
             r.Level = (t.Present && t.Shown > 0) ? t.Shown : t.Level;
             r.Gain = t.Gain;
@@ -2202,6 +2582,7 @@ namespace Shields {
             else if (t.XpLost) { r.Status = "drained (leave and rejoin)"; r.Flagged = true; }
             else if (t.ImpThisRound || (s_inRound && KeyIn(s_roundImps, t.Key))) r.Status = "impostor this round";
             else if (t.HadImpostor) r.Status = t.Stale > 0 ? std::format("holds XP (no level up {}/{})", t.Stale, kStaleRounds) : std::string("holds XP");
+            else if (t.QueueImp) r.Status = "queued as impostor";
             else r.Status = "waiting for a turn";
             if (!t.Present) r.Status += " (offline)";
             rows.push_back(std::move(r));

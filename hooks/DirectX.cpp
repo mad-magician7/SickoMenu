@@ -24,6 +24,8 @@
 
 #include <future>
 
+extern void ForceEndGameRaw();   // InnerNetClient.cpp: sends the EndGame message straight away (host only)
+
 extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 HWND DirectX::window;
@@ -160,7 +162,8 @@ LRESULT __stdcall dWndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPa
             State.AutoLevelFarmQuickPaused = !State.AutoLevelFarmQuickPaused;
 
         if (KeyBinds::IsKeyDown(0x10) && KeyBinds::IsKeyDown(0x4C) && KeyBinds::IsKeyPressed(0x0D) && IsHost() && (IsInGame() || IsInLobby()) && !State.PanicMode) { // Shift+L+Enter: force end, impostor disconnected
-            app::GameManager_RpcEndGame(GameManager__TypeInfo->static_fields->_Instance_k__BackingField, GameOverReason__Enum::ImpostorDisconnect, false, NULL);
+            // sent straight to the server: GameManager_RpcEndGame goes through the dGameManager_RpcEndGame hook, which Shields (and Disable Game Ending) blocks
+            ForceEndGameRaw();
         }
     }
     if (KeyBinds::IsKeyPressed(State.KeyBinds.Toggle_Sicko)) {

@@ -571,6 +571,8 @@ namespace HostTab {
                         ImGui::SameLine();
                         if (ToggleButton("Freeze Farmers", &State.ShieldsFreezeFarmers)) State.Save();
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Farm rounds: the impostors and the crewmate each of them farms on are teleported to a vent and cannot move.");
+                        if (ToggleButton("Force Drain", &State.ShieldsForceDrain)) State.Save();
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drains the players who hold XP first: players waiting for a turn are ignored until nobody holds XP any more.");
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("Lobby Capacity##Shields", &State.ShieldsLobbyCapacity)) State.ShieldsLobbyCapacity = std::clamp(State.ShieldsLobbyCapacity, 4, 15);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
@@ -597,24 +599,25 @@ namespace HostTab {
                         if (ImGui::InputFloat("Overrule Delay (s)##Shields", &State.ShieldsOverruleDelay, 0.5f, 1.f, "%.1f")) State.ShieldsOverruleDelay = std::clamp(State.ShieldsOverruleDelay, 0.f, 15.f);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
+                        ImGui::InputFloat("End Screen Time (s)##Shields", &State.ShieldsEndScreenTime, 0.5f, 1.f, "%.1f");   // how long the XP screen stays up before "next game"; 0 = skip it
+                        if (ImGui::IsItemDeactivatedAfterEdit()) { State.ShieldsEndScreenTime = std::clamp(State.ShieldsEndScreenTime, 0.f, 30.f); State.Save(); }
+                        ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("Discussion Timer (s)##Shields", &State.ShieldsRoundGap)) State.ShieldsRoundGap = std::clamp(State.ShieldsRoundGap, 5, 300);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("Rejoin After Drain (s)##Shields", &State.ShieldsRejoinAfterDrain)) State.ShieldsRejoinAfterDrain = std::clamp(State.ShieldsRejoinAfterDrain, 0, 300);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                         {
-                            // the two selectors below the last bar, the same width, with the left / right arrows
+                            // the selector below the last bar, the same width, with the left / right arrows
                             static const std::vector<const char*> kDrainModes = { "Drain By Meeting", "Drain By Timer" };
-                            static const std::vector<const char*> kEjectModes = { "Eject By Overrule", "Eject By Vote Off" };
                             const float selectorWidth = 150 * State.dpiScale;   // the same width as the stage selectors
                             if (CustomListBoxInt("Drain Mode##Shields", &State.ShieldsDrainMode, kDrainModes, selectorWidth)) State.Save();
-                            if (CustomListBoxInt("Eject Mode##Shields", &State.ShieldsEjectMode, kEjectModes, selectorWidth)) State.Save();
                         }
 
                         auto shieldRows = Shields::GetRows();
                         if (!shieldRows.empty()) {
                             ImGui::Dummy(ImVec2(2, 2) * State.dpiScale);
-                            static const char* kShieldStages[] = { "Waiting for a turn", "Holds XP (draining)", "Drained", "Patched" };
+                            static const char* kShieldStages[] = { "Waiting for a turn", "Holds XP (draining)", "Drained", "Patched", "Queue impostor" };
                             for (const auto& row : shieldRows) {
                                 // every stage has its own color: the crewmate, noisemaker and scientist role colors, patched is red
                                 auto stageColor = [](int stage) {
@@ -622,6 +625,7 @@ namespace HostTab {
                                     case 0: return State.CrewmateColor;
                                     case 1: return State.NoisemakerColor;
                                     case 2: return State.ScientistColor;
+                                    case 4: return State.ShapeshifterColor;
                                     default: return ImVec4(1.f, 0.35f, 0.35f, 1.f);
                                     }
                                     };
@@ -651,7 +655,7 @@ namespace HostTab {
                                 const bool stageOpen = ImGui::BeginCombo("##ShieldsStage", kShieldStages[(int)row.Stage], ImGuiComboFlags_NoArrowButton);
                                 ImGui::PopStyleColor();
                                 if (stageOpen) {
-                                    for (int i = 0; i < 4; i++) {
+                                    for (int i = 0; i < 5; i++) {
                                         ImGui::PushStyleColor(ImGuiCol_Text, stageColor(i));
                                         const bool picked = ImGui::Selectable(kShieldStages[i], (int)row.Stage == i);
                                         ImGui::PopStyleColor();
@@ -661,10 +665,10 @@ namespace HostTab {
                                 }
                                 ImGui::SameLine(0, stageSpacing);
                                 if (ImGui::ArrowButton("##ShieldsStageLeft", ImGuiDir_Left))
-                                    Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)(((int)row.Stage + 3) % 4));
+                                    Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)(((int)row.Stage + 4) % 5));
                                 ImGui::SameLine(0, stageSpacing);
                                 if (ImGui::ArrowButton("##ShieldsStageRight", ImGuiDir_Right))
-                                    Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)(((int)row.Stage + 1) % 4));
+                                    Shields::SetPlayerStage(row.Key, (Shields::PlayerStage)(((int)row.Stage + 1) % 5));
                                 if (!row.Online) {
                                     ImGui::SameLine(0, stageSpacing);
                                     if (ImGui::SmallButton("Remove")) Shields::RemovePlayer(row.Key);
