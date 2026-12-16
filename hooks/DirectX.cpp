@@ -160,11 +160,15 @@ LRESULT __stdcall dWndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPa
             State.CreateLobby = true;
         if (KeyBinds::IsKeyPressed(State.KeyBinds.Pause_Quick_Farm) && !State.PanicMode)
             State.AutoLevelFarmQuickPaused = !State.AutoLevelFarmQuickPaused;
+    }
 
-        if (KeyBinds::IsKeyDown(0x10) && KeyBinds::IsKeyDown(0x4C) && KeyBinds::IsKeyPressed(0x0D) && IsHost() && (IsInGame() || IsInLobby()) && !State.PanicMode) { // Shift+L+Enter: force end, impostor disconnected
-            // sent straight to the server: GameManager_RpcEndGame goes through the dGameManager_RpcEndGame hook, which Shields (and Disable Game Ending) blocks
-            ForceEndGameRaw();
-        }
+    // Shift+L+Enter: force end, impostor disconnected. Not tied to the other keybinds' conditions on purpose: it is the way out of a stuck game
+    // (the start countdown that never turns into a game, a black screen), where the game is neither "in a lobby" nor "in a game" and
+    // chat may have the focus. Host only, sent straight to the server: GameManager_RpcEndGame goes through the dGameManager_RpcEndGame
+    // hook, which Shields (and Disable Game Ending) blocks.
+    if (!State.PanicMode && !State.KeybindsBeingEdited && KeyBinds::IsKeyDown(0x10) && KeyBinds::IsKeyDown(0x4C) && KeyBinds::IsKeyPressed(0x0D)) {
+        LOG_DEBUG("Shift+L+Enter pressed - force ending the game");
+        ForceEndGameRaw();   // checks the host itself and logs why it sent nothing
     }
     if (KeyBinds::IsKeyPressed(State.KeyBinds.Toggle_Sicko)) {
         State.PanicMode = !State.PanicMode;

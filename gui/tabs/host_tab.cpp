@@ -596,7 +596,7 @@ namespace HostTab {
                         if (ImGui::InputFloat("Wait For Players (s)##Shields", &State.AutoStartTimer, 1.f, 10.f, "%.0f")) State.AutoStartTimer = std::clamp(State.AutoStartTimer, 5.f, 600.f);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
-                        if (ImGui::InputFloat("Overrule Delay (s)##Shields", &State.ShieldsOverruleDelay, 0.5f, 1.f, "%.1f")) State.ShieldsOverruleDelay = std::clamp(State.ShieldsOverruleDelay, 0.f, 15.f);
+                        if (ImGui::InputFloat("Meeting Time (s)##Shields", &State.ShieldsMeetingTime, 0.5f, 1.f, "%.1f")) State.ShieldsMeetingTime = std::clamp(State.ShieldsMeetingTime, 0.3f, 120.f);   // meeting drain: how long the meeting stays up before the votes
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         ImGui::InputFloat("End Screen Time (s)##Shields", &State.ShieldsEndScreenTime, 0.5f, 1.f, "%.1f");   // how long the XP screen stays up before "next game"; 0 = skip it

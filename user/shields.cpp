@@ -67,6 +67,10 @@ namespace Shields {
         constexpr float kAfterVotes = 14.f;            // what follows the votes: the results (5s) + the exile screen (8.4s) + the pause before the end
         constexpr float kMeetingCloseWait = 45.f;   // the overrule was sent and the meeting still has not closed after this long (something went wrong): end the game anyway
         constexpr float kNoShieldGiveUp = 15.f;     // a farm round whose impostors have nobody shielded this long after the shields should have started is stuck: it is ended
+        constexpr int kMaxMeetingStreak = 2;        // this many meeting drain rounds in a row, then kRestRounds rounds that are not meeting drains (farm rounds, or long timed drains when nobody is waiting), then it starts again: too many quick games in a row make the server answer "too many lobby requests" and disconnect the players
+        constexpr int kRestRounds = 2;
+        constexpr float kStreakDrainSeconds = 125.f;   // the timed drain round that follows when nobody is waiting for a farm turn
+        constexpr float kStartGiveUp = 30.f;       // the start countdown has not turned into a game this long after it began (stuck loading, neither lobby nor game): the game is force ended
         constexpr float kLoadGiveUp = 30.f;        // a round whose game has not loaded this long after it started is a black screen (a normal load takes 10-20s): it is ended
         constexpr float kSpawnFallback = 6.f;       // the round counts as loaded this long after it started at the latest (the host never reported "spawned in")
         constexpr float kReadDelay = 0.3f;          // a level the game has just delivered is read this long after the player is back
@@ -237,6 +241,11 @@ namespace Shields {
         bool s_ejectSent = false;
         float s_ejectAt = 0.f;
         std::atomic<int> s_lastGrant{ -1 };      // what the server paid the host for the round that just ended (-1 = not reported), set by the game end hook
+        std::vector<float> s_rateGames;          // when each game of this lobby started (for the [RATE] log line: what the server's request limit may count)
+        std::vector<float> s_rateConns;          // when a player (re)connected to the lobby (every player joins the lobby again after every game)
+        int s_meetingStreak = 0;                 // meeting drain rounds played in a row (kMaxMeetingStreak of them start the rest)
+        int s_restLeft = 0;                      // rounds that still have to be farm / timed drain rounds before the next meeting drain round
+        bool s_streakTimed = false;              // the next drain round is a timed one because kMaxMeetingStreak meeting rounds were played in a row
         bool s_meetingNoXp = false;              // a meeting drain round paid nothing (too short): the next drain rounds are timed ones
         std::atomic<float> s_quietUntil{ 0.f };  // somebody left the game: no new teleports / immunity packets until then
         float s_meetingClosedAt = -1.f;          // when the meeting screen closed after the overrule (the exile screen starts there)
@@ -309,6 +318,74 @@ namespace Shields {
                 }
             }
             return key;
+        }
+
+        // ---- crash log: a hard crash (access violation in native code) leaves nothing in the log, so the last thing Shields was doing is
+        // kept in s_crumb and written to the log, with the address that crashed, when the process dies. Nothing here changes how Shields works.
+        const char* volatile s_crumb = "idle";
+        volatile long s_crumbFrame = 0;
+        LPTOP_LEVEL_EXCEPTION_FILTER s_prevCrashFilter = nullptr;
+        volatile long s_crashLogged = 0;
+
+        void WhereIs(const void* a, char* out, size_t n) {
+            HMODULE m = nullptr;
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &m) && m != nullptr) {
+                char path[MAX_PATH] = {};
+                GetModuleFileNameA(m, path, MAX_PATH);
+                const char* base = strrchr(path, '\\');
+                snprintf(out, n, "%s+0x%llX", base != nullptr ? base + 1 : path, (unsigned long long)((uintptr_t)a - (uintptr_t)m));
+            }
+            else snprintf(out, n, "0x%p", a);
+        }
+
+        // return addresses found on the crashed thread's stack (a plain scan: every value that points into a module's code), nothing fancy
+        void ScanStack(uintptr_t sp, char* out, size_t n) {
+            out[0] = 0;
+            size_t used = 0;
+            int found = 0;
+            __try {
+                const uintptr_t* q = (const uintptr_t*)sp;
+                for (int i = 0; i < 400 && found < 14; i++) {
+                    const uintptr_t v = q[i];
+                    if (v < 0x10000) continue;
+                    MEMORY_BASIC_INFORMATION mbi = {};
+                    if (VirtualQuery((LPCVOID)v, &mbi, sizeof(mbi)) == 0) continue;
+                    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0) continue;
+                    char w[160];
+                    WhereIs((const void*)v, w, sizeof(w));
+                    if (strncmp(w, "0x", 2) == 0) continue;   // not inside a loaded module (JIT / il2cpp heap): skip
+                    const int len = snprintf(out + used, n - used, "%s%s", found == 0 ? "" : " <- ", w);
+                    if (len < 0 || (size_t)len >= n - used) break;
+                    used += (size_t)len;
+                    found++;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+
+        LONG WINAPI ShieldsCrashFilter(EXCEPTION_POINTERS* ep) {
+            if (InterlockedExchange(&s_crashLogged, 1) == 0 && ep != nullptr && ep->ExceptionRecord != nullptr && ep->ContextRecord != nullptr) {
+                char at[200] = {}, stack[2400] = {}, line[3200] = {};
+                WhereIs(ep->ExceptionRecord->ExceptionAddress, at, sizeof(at));
+                ScanStack((uintptr_t)ep->ContextRecord->Rsp, stack, sizeof(stack));
+                const ULONG_PTR kind = ep->ExceptionRecord->NumberParameters > 0 ? ep->ExceptionRecord->ExceptionInformation[0] : 0;
+                const ULONG_PTR addr = ep->ExceptionRecord->NumberParameters > 1 ? ep->ExceptionRecord->ExceptionInformation[1] : 0;
+                snprintf(line, sizeof(line),
+                    "Shields: [CRASH] code 0x%08lX at %s (%s 0x%llX) | Shields was in '%s' (frame %ld, phase %d, round %d, quiet left %.2fs, left ids %d) | stack: %s",
+                    (unsigned long)ep->ExceptionRecord->ExceptionCode, at, kind == 0 ? "reading" : (kind == 1 ? "writing" : "executing"),
+                    (unsigned long long)addr, s_crumb != nullptr ? s_crumb : "?", s_crumbFrame, (int)s_phase, s_round,
+                    (double)(s_quietUntil.load() - Now()), (int)s_leftIds.size(), stack);
+                Log.Error("SICKO - Shields", line);
+            }
+            return s_prevCrashFilter != nullptr ? s_prevCrashFilter(ep) : EXCEPTION_CONTINUE_SEARCH;
+        }
+
+        void InstallCrashLogger() {
+            static bool done = false;
+            if (done) return;
+            done = true;
+            s_prevCrashFilter = SetUnhandledExceptionFilter(ShieldsCrashFilter);
+            LOG_DEBUG("Shields: crash logger installed");
         }
 
         std::vector<Live> Snapshot() {
@@ -1112,6 +1189,11 @@ namespace Shields {
             s_killVoided = 0;
             s_roundVoid = false;
             s_meetingNoXp = false;
+            s_meetingStreak = 0;
+            s_restLeft = 0;
+            s_streakTimed = false;
+            s_rateGames.clear();
+            s_rateConns.clear();
             s_outSince = -1.f;
             s_chatWaitSince = -1.f;
             s_rejoinHoldUntil = 0.f;
@@ -1213,6 +1295,7 @@ namespace Shields {
                     t->WentAway = false;
                     t->PresentFor = 0.f;
                     t->ReappearAt = Now();
+                    s_rateConns.push_back(Now());
                     t->ReportPc = nullptr;   // a report belongs to one player object: the new one has to deliver its own
                     changed = true;
                     if (t->NeedsCheck) t->Returned = true;   // a new connection after the round = they went through the rejoin
@@ -1507,7 +1590,7 @@ namespace Shields {
         // own before the vote): then the game ends by itself after the vote (Disable Game Ending is let off for that round). With fewer the round stays a timed one: the game is kept
         // alive (nothing ends it) and the timer ends it, as before. The round that only keeps an empty lobby alive is a timed one too.
         bool WantsMeetingDrain(size_t lobbySize) {
-            return s_stage == Stage::Drain && !s_keepAlive && !s_meetingNoXp && State.ShieldsDrainMode == 0 && (int)lobbySize >= kMeetingMinPlayers;
+            return s_stage == Stage::Drain && !s_keepAlive && !s_meetingNoXp && !s_streakTimed && State.ShieldsDrainMode == 0 && (int)lobbySize >= kMeetingMinPlayers;
         }
 
         void ApplyRoles(const std::vector<Live>& snap) {
@@ -1571,11 +1654,14 @@ namespace Shields {
         // Decides what the lobby is waiting for and, when everything is in place, asks LobbyTick to press start.
         float RoundLimit() {
             if (s_stage == Stage::Farm) return (std::max)(State.AutoEndTimer, 1.f);
-            return s_keepAlive ? 0.f : (std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f);
+            if (s_keepAlive) return 0.f;
+            if (s_streakTimed) return (std::max)(kStreakDrainSeconds, (std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f));
+            return (std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f);
         }
 
         void EvaluateStartInner(float now, const std::vector<Live>& snap) {
             s_wantStart = false;
+            s_streakTimed = false;   // decided again in the drain stage below
             if (s_keepAlive) { s_keepAlive = false; s_stage = s_keepAliveStage; }   // decided again below (a player may have joined)
 
             int presentNonHost = 0;
@@ -1644,9 +1730,11 @@ namespace Shields {
 
             // Force Drain: the players who hold XP are drained first, whoever is waiting for a turn (queued impostors included) has to wait
             const bool forceDrain = State.ShieldsForceDrain;
+            // kMaxMeetingStreak meeting drain rounds were played in a row: the next kRestRounds rounds are not meeting rounds, whatever is waiting
+            const bool streakHit = State.ShieldsDrainMode == 0 && s_restLeft > 0;
 
             if (s_stage == Stage::Farm) {
-                if (forceDrain && drainCount > 0) {
+                if (forceDrain && drainCount > 0 && !streakHit) {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
                     s_drainStarted = true;
@@ -1680,7 +1768,7 @@ namespace Shields {
                 // After the first pass (everybody had a turn) somebody is waiting for a turn alone while others still hold XP: drain
                 // first, so one more player drains and the two farm together. During the first pass the players left over (the last
                 // group) are farmed right away, a 4 player lobby is 2 impostors, then 1.
-                if (s_drainStarted && pendingCount < groupMin && drainCount > 0 && queuedCount == 0) {
+                if (s_drainStarted && pendingCount < groupMin && drainCount > 0 && queuedCount == 0 && !streakHit) {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
                     LOG_DEBUG(std::format("Shields: {} player(s) waiting for a turn, {} needed - draining first", pendingCount, groupMin));
@@ -1698,6 +1786,13 @@ namespace Shields {
 
             // ---- drain stage (nobody is impostor)
             s_nextImps.clear();
+            if (streakHit && pendingCount > 0) {
+                // two meeting drains in a row: a farm round comes now, even when only one player is waiting for a turn (or Force Drain is on)
+                s_stage = Stage::Farm;
+                LOG_DEBUG(std::format("Shields: {} meeting drain rounds were played in a row - a farm round now ({} player(s) waiting for a turn, {} rest round(s) left)", kMaxMeetingStreak, pendingCount, s_restLeft));
+                s_status = std::format("Two meeting drains in a row: {} farm / timed round(s) come first", s_restLeft);
+                return;
+            }
             if ((!forceDrain || drainCount == 0) && (pendingCount >= groupMin || queuedCount > 0 || (pendingCount > 0 && drainCount == 0))) {
                 // enough players are waiting for a turn (drained players came back), or nobody holds XP any more: farm again, with as
                 // many impostors as fit
@@ -1725,6 +1820,14 @@ namespace Shields {
             }
             const std::string hold = HoldReason(now, stable);
             if (!hold.empty()) { s_status = hold; return; }
+            if (streakHit && !s_keepAlive) {
+                // nobody is waiting for a farm turn: the next drain round is a long timed one instead of a third meeting round
+                s_streakTimed = true;
+                LOG_DEBUG(std::format("Shields: {} meeting drain rounds were played in a row and nobody is waiting for a turn - a timed drain round of {:.0f}s ({} rest round(s) left)", kMaxMeetingStreak, RoundLimit(), s_restLeft));
+                s_status = std::format("Starting timed drain round ({:.0f}s, rest after two meeting drains: {} left)", RoundLimit(), s_restLeft);
+                s_wantStart = true;
+                return;
+            }
             s_status = std::format("Starting quick round ({} player{})", holders.size(), holders.size() == 1 ? "" : "s");
             s_wantStart = true;
         }
@@ -1868,6 +1971,28 @@ namespace Shields {
             s_endSent = false;
             s_meetingRound = s_nextMeeting;   // what the roles were handed out for (the players are still loading in now, a count taken here could be too low)
             s_allowMeeting.store(s_meetingRound);
+            {
+                // Everything the server may count towards "too many lobby requests", per time window, so the round that got somebody the error can be
+                // compared with the ones before it (the log line is the only way to see it: the limit is checked on the server).
+                s_rateGames.push_back(now);
+                auto count = [&](const std::vector<float>& v, float win) { int n = 0; for (float x : v) if (now - x <= win) n++; return n; };
+                LOG_INFO(std::format("Shields: [RATE] round {} ({}) | games started in the last 1/2/5/10 min: {}/{}/{}/{} | players (re)connected: {}/{}/{}/{} | meeting drains in a row: {} | rest rounds left: {}",
+                    s_round + 1, s_nextMeeting ? "meeting drain" : (s_stage == Stage::Farm ? "farm" : "timed drain"),
+                    count(s_rateGames, 60.f), count(s_rateGames, 120.f), count(s_rateGames, 300.f), count(s_rateGames, 600.f),
+                    count(s_rateConns, 60.f), count(s_rateConns, 120.f), count(s_rateConns, 300.f), count(s_rateConns, 600.f), s_meetingStreak + (s_nextMeeting ? 1 : 0), s_restLeft));
+                while (!s_rateGames.empty() && now - s_rateGames.front() > 900.f) s_rateGames.erase(s_rateGames.begin());
+                while (!s_rateConns.empty() && now - s_rateConns.front() > 900.f) s_rateConns.erase(s_rateConns.begin());
+            }
+            if (s_meetingRound) {
+                if (++s_meetingStreak >= kMaxMeetingStreak) {
+                    s_meetingStreak = 0;
+                    s_restLeft = kRestRounds;   // the next kRestRounds rounds are farm / timed drain rounds
+                }
+            }
+            else if (!s_keepAlive) {
+                s_meetingStreak = 0;
+                if (s_restLeft > 0) s_restLeft--;   // a farm round or a real timed drain round: the server gets its pause
+            }
             s_allowEnd.store(false);
             s_meetingCalls = 0;
             s_meetingSeenAt = -1.f;
@@ -1986,13 +2111,13 @@ namespace Shields {
                     s_meetingSeenAt = now;
                     LOG_DEBUG(std::format("Shields: the meeting is up {:.1f}s after the game loaded", now - s_loadedAt));
                 }
-                // The meeting is left to run its own time first (the discussion / voting countdown on the screen): the votes only go out when the
-                // round will have lasted long enough to pay XP once the results, the exile screen and the end have followed (a round that is
-                // over 14-15s after the load pays nothing). Overrule Delay can only make it later.
-                const float voteAt = (std::max)({ s_meetingSeenAt + (std::clamp)(State.ShieldsOverruleDelay, 0.f, 15.f),
-                                                  s_loadedAt + kMeetingMinAfterLoad - kAfterVotes,
-                                                  s_roundStartedAt + kMeetingMinFromStart - kAfterVotes });
+                // The meeting is left to run for Meeting Time (host tab) first, with the discussion / voting countdown on the screen. A round that
+                // is over 14-15s after the load pays nothing, so a short Meeting Time makes a round that pays no XP (it is logged, and the round
+                // is not counted when the server paid nothing).
+                const float voteAt = s_meetingSeenAt + (std::clamp)(State.ShieldsMeetingTime, 0.3f, 120.f);   // Meeting Time (host tab)
                 if (now >= voteAt) {
+                    if ((now - s_loadedAt) + kAfterVotes < kMeetingMinAfterLoad || (now - s_roundStartedAt) + kAfterVotes < kMeetingMinFromStart)
+                        LOG_INFO(std::format("Shields: Meeting Time is short - the round will last about {:.0f}s after the load, XP is only paid for rounds of about {:.0f}s or more", (now - s_loadedAt) + kAfterVotes, kMeetingMinAfterLoad));
                     // The impostor, the host, is voted out: everybody votes for him (the game's own votes, like real players). The overrule
                     // (RpcVotingComplete) is not used any more: it needs the list of votes, which cannot be handed over from here, so the game
                     // threw an exception ("Exception occurred in InnerNetClient_Update") and the meeting just ran out its own timer.
@@ -2160,7 +2285,15 @@ namespace Shields {
             if (!inLobby && !inGame) {
                 // end screen / loading / menu. Only a long absence ends the cycle (the end screen alone takes a few seconds).
                 if (s_outSince < 0.f) s_outSince = now;
-                else if (now - s_outSince > (std::max)(kSessionResetMin, WaitSeconds() + 60.f)) {
+                // The start countdown that never turned into a game (somebody left while it loaded, a stuck load screen): the game is neither
+                // "in the lobby" nor "in a game" here, so none of the checks below ever run. End it the way Shift+L+Enter does, again every
+                // few seconds, until the lobby is back (LobbyTick then sees the countdown is over).
+                if (s_phase == Phase::Countdown && IsHost() && now - s_countdownBeganAt > kStartGiveUp && now - s_lastForceEndAt >= 5.f) {
+                    s_lastForceEndAt = now;
+                    LOG_INFO(std::format("Shields: the game has not started {:.0f}s after the countdown (stuck loading?) - force ending it", now - s_countdownBeganAt));
+                    ForceEndGameRaw();
+                }
+                if (now - s_outSince > (std::max)(kSessionResetMin, WaitSeconds() + 60.f)) {
                     LOG_DEBUG("Shields: left the lobby - cycle forgotten");
                     ResetLocked();
                 }
@@ -2216,11 +2349,15 @@ namespace Shields {
             }
 
             // ---------------------------------------------------------------- in a game
+            s_crumb = "game: Snapshot";
             const auto snap = Snapshot();
+            s_crumb = "game: SyncTracked";
             SyncTracked(snap, dt, false);
+            s_crumb = "game: ApplyReports";
             ApplyReports();
             if (!s_inRound) StartRound(now, snap);
             s_lastGameTick = now;
+            s_crumb = "game: FlagGameLeavers";
             FlagGameLeavers(now);
             if (s_loadedAt < 0.f && !s_meetingRound && s_stage == Stage::Farm && !s_endSent) EarlyFreezeTick(snap, now);   // frozen from the round start on
             if (s_loadedAt < 0.f) {
@@ -2246,6 +2383,7 @@ namespace Shields {
 
             if (s_meetingRound) {
                 s_allowEnd.store(true);   // the game may end by itself once the impostor is out
+                s_crumb = "MeetingTick";
                 MeetingTick(now, snap);
                 return;
             }
@@ -2253,13 +2391,17 @@ namespace Shields {
             const bool farm = (s_stage == Stage::Farm);
             VentBlock(true);   // nobody vents out of the farm
             if (farm && !s_endSent && (now - s_loadedAt) >= kProtectStartDelay) {
+                s_crumb = "ProtectTick";
                 ProtectTick(snap);   // the list itself is kept right at once (the shields go on)
                 if (now >= s_quietUntil.load()) {   // ... the packets about players wait until the game has finished removing the one who left
+                    s_crumb = "ImmunityTick";
                     ImmunityTick(snap, now, true);   // everybody who is not farmed on is kill immune
+                    s_crumb = "FreezeTick";
                     FreezeTick(snap, now);   // the impostors and the players they farm on are teleported to a vent and frozen (Freeze Farmers)
                 }
             }
             else if (farm && !s_endSent) {
+                s_crumb = "early ImmunityTick/EarlyFreezeTick";
                 ImmunityTick(snap, now, false);   // before the shields start nobody can be killed either
                 EarlyFreezeTick(snap, now);       // ... and nobody moves
             }
@@ -2274,7 +2416,9 @@ namespace Shields {
                 if (impsIn && targetIn) ForceEnd(now, "nobody is protected although impostors and crewmates are in the game");
             }
 
+            s_crumb = "ProcessKills";
             if (farm && !s_endSent && s_roundImpTotal > 0) ProcessKills(now, snap);
+            s_crumb = "after ticks";
 
             // Every impostor of a farm round has left (or killed and was made a ghost): nobody can farm any more, the round is ended and the
             // cycle goes on as usual.
@@ -2347,8 +2491,12 @@ namespace Shields {
     }
 
     void Update() {
+        InstallCrashLogger();
+        struct CrumbEnd { ~CrumbEnd() { s_crumb = "outside Shields (the game or another hook)"; } } crumbEnd;
         try {
             std::lock_guard<std::mutex> lock(s_mtx);
+            s_crumbFrame++;
+            s_crumb = "Update";
             if (s_nextGameAt >= 0.f && Now() >= s_nextGameAt) {
                 s_nextGameAt = -1.f;
                 // the screen is looked up again (it may be gone: the host left the end screen another way)
@@ -2422,12 +2570,14 @@ namespace Shields {
 
     void OnPlayerLeft(uint8_t playerId) {
         if (!State.Shields || !State.ShieldsRunning || !IsHost() || !IsInGame()) return;
+        s_crumb = "OnPlayerLeft";
         if (!IdIn(s_leftIds, playerId)) s_leftIds.push_back(playerId);
         s_quietUntil.store(Now() + kLeaveQuiet);   // the game is tearing the player's objects down: no new packets about players for a moment
         auto& v = State.KeepProtectedPlayers;
         const auto before = v.size();
         v.erase(std::remove(v.begin(), v.end(), playerId), v.end());
         LOG_DEBUG(std::format("Shields: player {} left the game{}", (int)playerId, v.size() != before ? " - its Give Kill Immunity slot is free" : ""));
+        s_crumb = "after OnPlayerLeft (the game's own leave handling follows)";
     }
 
     // Takes a player out of the list (host tab "Remove", for somebody who left). A player who is still in the lobby shows up again as new.
