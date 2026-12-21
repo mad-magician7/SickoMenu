@@ -13,6 +13,7 @@
 #include <format>
 #include <limits>
 #include <mutex>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -52,9 +53,12 @@ namespace Shields {
         constexpr float kReadFallback = 4.f;        // a player who never left the lobby (no new player object) has their level read this long after the round
         constexpr float kMeetingRetryAfter = 4.f;   // the meeting did not open: call it once more after this
         constexpr int kMaxMeetingCalls = 2;
-        constexpr int kMeetingMinPlayers = 3;       // lobby size (host included) from which a drain round ends with a meeting and the game ends by itself
+        constexpr int kMeetingMinPlayers = 4;       // lobby size (host included) from which a drain round ends with meetings and the game ends by itself (the impostor, one crewmate who is killed and at least two more, so the kill does not end the game)
         constexpr float kMinDrainSeconds = 30.f;      // a timed drain round lasts the Drain Length (host tab) after the game has loaded, never less than this (30s is the least the server pays XP for)
-        constexpr float kMeetingDelay = 1.f;          // a meeting drain round calls its meeting this long after the game has loaded (fixed)
+        constexpr float kMeetingDelay = 1.f;          // (not used any more, the kill delay below replaces it)
+        constexpr float kKillDelay = 2.f;             // a meeting drain round: the random kill goes out this long after the game has loaded
+        constexpr float kReportAfterKill = 1.5f;      // ... and the body is reported this long after the kill
+        constexpr float kBetweenMeetings = 3.f;       // after a meeting has closed (and its exile screen is over) the next one is called this long later
         constexpr float kMinFarmSeconds = 30.f;       // a farm round that ends sooner gave nobody any XP: its impostors wait for a turn again
         constexpr float kKillVoidSeconds = 120.f;     // an impostor who kills sooner than this after the game loaded did not farm any XP
         constexpr int kBigLobby = 9;                  // lobbies this big wait for two partners (three impostors) instead of one
@@ -62,14 +66,9 @@ namespace Shields {
         constexpr float kEndAfterExile = 0.5f;      // the exile screen is over (gameplay is back) this long before the game is ended (lower = faster, higher = more breathing room)
         constexpr float kExileFallback = 1.5f;      // the meeting closed but the exile screen never reported itself: it counts as over this long after the close
         constexpr float kClosedMaxWait = 15.f;      // the meeting closed and the exile screen is still not over after this long: end the game anyway
-        constexpr float kMeetingMinAfterLoad = 22.5f;  // a meeting drain round has to last this long after the game loaded (the rounds that paid XP ended 22s after the load, the ones that ended after 14-15s paid nothing)
-        constexpr float kMeetingMinFromStart = 31.f;   // ... and this long after the round started
-        constexpr float kAfterVotes = 14.f;            // what follows the votes: the results (5s) + the exile screen (8.4s) + the pause before the end
         constexpr float kMeetingCloseWait = 45.f;   // the overrule was sent and the meeting still has not closed after this long (something went wrong): end the game anyway
         constexpr float kNoShieldGiveUp = 15.f;     // a farm round whose impostors have nobody shielded this long after the shields should have started is stuck: it is ended
-        constexpr int kMaxMeetingStreak = 2;        // this many meeting drain rounds in a row, then kRestRounds rounds that are not meeting drains (farm rounds, or long timed drains when nobody is waiting), then it starts again: too many quick games in a row make the server answer "too many lobby requests" and disconnect the players
-        constexpr int kRestRounds = 2;
-        constexpr float kStreakDrainSeconds = 125.f;   // the timed drain round that follows when nobody is waiting for a farm turn
+        constexpr float kVoteLead = 1.0f;           // the votes go out this long before the game's own voting time is over
         constexpr float kStartGiveUp = 30.f;       // the start countdown has not turned into a game this long after it began (stuck loading, neither lobby nor game): the game is force ended
         constexpr float kLoadGiveUp = 30.f;        // a round whose game has not loaded this long after it started is a black screen (a normal load takes 10-20s): it is ended
         constexpr float kSpawnFallback = 6.f;       // the round counts as loaded this long after it started at the latest (the host never reported "spawned in")
@@ -177,21 +176,27 @@ namespace Shields {
         // on the host - only sending the start meeting RPC did not open a meeting in a real game). Second try: the start meeting RPC.
         struct ShieldsCallMeeting : RPCInterface {
             int attempt;
-            explicit ShieldsCallMeeting(int a) : attempt(a) {}
+            PlayerControl* reporter;   // the player who calls it (nullptr: the host)
+            PlayerControl* body;       // nullptr: an emergency meeting, else the report of this player's body
+            ShieldsCallMeeting(int a, PlayerControl* who, PlayerControl* victim) : attempt(a), reporter(who), body(victim) {}
             void Process() override {
                 if (*Game::pLocalPlayer == nullptr || Object_1_IsNull((Object_1*)*Game::pShipStatus)) {
                     LOG_DEBUG("Shields: cannot call the meeting - the ship is not there yet");
                     return;
                 }
-                if (attempt <= 1) PlayerControl_CmdReportDeadBody(*Game::pLocalPlayer, nullptr, nullptr);   // an emergency meeting called by the host
-                else PlayerControl_RpcStartMeeting(*Game::pLocalPlayer, nullptr, nullptr);
+                PlayerControl* who = (reporter != nullptr && PlayerSelection(reporter).has_value()) ? reporter : *Game::pLocalPlayer;
+                NetworkedPlayerInfo* target = (body != nullptr && PlayerSelection(body).has_value()) ? GetPlayerData(body) : nullptr;
+                if (attempt <= 1) PlayerControl_CmdReportDeadBody(who, target, nullptr);   // the report the game runs itself (an emergency meeting when there is no body)
+                else PlayerControl_RpcStartMeeting(who, target, nullptr);
             }
         };
         struct ShieldsEjectHost : RPCInterface {
+            PlayerControl* imp;
+            explicit ShieldsEjectHost(PlayerControl* i) : imp(i) {}
             void Process() override {
                 auto hud = MeetingHud__TypeInfo->static_fields->Instance;
                 if (hud == nullptr || *Game::pLocalPlayer == nullptr) return;
-                MeetingHud_RpcVotingComplete(hud, {}, GetPlayerData(*Game::pLocalPlayer), false, true, 67, NULL);   // the host is the impostor
+                MeetingHud_RpcVotingComplete(hud, {}, GetPlayerData(imp != nullptr && PlayerSelection(imp).has_value() ? imp : *Game::pLocalPlayer), false, true, 67, NULL);   // the impostor goes out
             }
         };
 
@@ -236,6 +241,16 @@ namespace Shields {
         std::atomic<bool> s_allowEnd{ false };       // read by the RpcEndGame hook (no lock): the game may end by itself (meeting round, minimum length reached)
         std::atomic<bool> s_allowMeeting{ false };   // read by the PlayerControl hooks (no lock): meetings are allowed during that round
         int s_meetingCalls = 0;
+        std::string s_meetingImpKey;             // the impostor of the next meeting drain round (a random player who holds XP), kept until the round is over
+        std::string s_roundMeetingImp;           // ... of the one that is running
+        int s_meetingsDone = 0;                  // meetings of this round that have closed
+        int s_meetingsPlanned = 2;               // meetings in this round (Meetings Per Drain Round): all but the last are skipped, the last one votes the impostor out
+        bool s_votesSent = false;                // the votes of the meeting that is up went out
+        float s_betweenAt = -1.f;                // when the last (skipped) meeting closed
+        int s_killStage = 0;                     // 0 = waiting to kill, 1 = the kill went out, 2 = done (the body is reported)
+        float s_killAt = -1.f;
+        std::string s_victimKey;
+        std::mt19937& Rng() { static std::mt19937 rng{ std::random_device{}() }; return rng; }
         float s_meetingCalledAt = 0.f;
         float s_meetingSeenAt = -1.f;            // when the meeting screen showed up
         bool s_ejectSent = false;
@@ -243,9 +258,6 @@ namespace Shields {
         std::atomic<int> s_lastGrant{ -1 };      // what the server paid the host for the round that just ended (-1 = not reported), set by the game end hook
         std::vector<float> s_rateGames;          // when each game of this lobby started (for the [RATE] log line: what the server's request limit may count)
         std::vector<float> s_rateConns;          // when a player (re)connected to the lobby (every player joins the lobby again after every game)
-        int s_meetingStreak = 0;                 // meeting drain rounds played in a row (kMaxMeetingStreak of them start the rest)
-        int s_restLeft = 0;                      // rounds that still have to be farm / timed drain rounds before the next meeting drain round
-        bool s_streakTimed = false;              // the next drain round is a timed one because kMaxMeetingStreak meeting rounds were played in a row
         bool s_meetingNoXp = false;              // a meeting drain round paid nothing (too short): the next drain rounds are timed ones
         std::atomic<float> s_quietUntil{ 0.f };  // somebody left the game: no new teleports / immunity packets until then
         float s_meetingClosedAt = -1.f;          // when the meeting screen closed after the overrule (the exile screen starts there)
@@ -1189,9 +1201,7 @@ namespace Shields {
             s_killVoided = 0;
             s_roundVoid = false;
             s_meetingNoXp = false;
-            s_meetingStreak = 0;
-            s_restLeft = 0;
-            s_streakTimed = false;
+            s_meetingImpKey.clear();
             s_rateGames.clear();
             s_rateConns.clear();
             s_outSince = -1.f;
@@ -1493,6 +1503,7 @@ namespace Shields {
             s_inRound = false;
             s_endSent = false;
             s_meetingRound = false;
+            s_meetingImpKey.clear();   // the next meeting drain round gets a new random impostor
             s_allowMeeting.store(false);
             s_allowEnd.store(false);
             s_lastChangeAt = now;
@@ -1590,7 +1601,27 @@ namespace Shields {
         // own before the vote): then the game ends by itself after the vote (Disable Game Ending is let off for that round). With fewer the round stays a timed one: the game is kept
         // alive (nothing ends it) and the timer ends it, as before. The round that only keeps an empty lobby alive is a timed one too.
         bool WantsMeetingDrain(size_t lobbySize) {
-            return s_stage == Stage::Drain && !s_keepAlive && !s_meetingNoXp && !s_streakTimed && State.ShieldsDrainMode == 0 && (int)lobbySize >= kMeetingMinPlayers;
+            return s_stage == Stage::Drain && !s_keepAlive && !s_meetingNoXp && State.ShieldsDrainMode == 0 && (int)lobbySize >= kMeetingMinPlayers;
+        }
+
+        // The impostor of a meeting drain round: a random player who holds XP (somebody else who is there when nobody does, the host when
+        // nobody else is). Kept once chosen, as long as that player is still in the lobby.
+        std::string PickMeetingImp(const std::vector<Live>& snap) {
+            std::string hostKey;
+            for (const auto& p : snap) {
+                if (p.isHost) hostKey = p.key;
+                else if (!s_meetingImpKey.empty() && p.key == s_meetingImpKey) return s_meetingImpKey;
+            }
+            std::vector<std::string> holders, others;
+            for (const auto& p : snap) {
+                if (p.isHost) continue;
+                const Tracked* t = Find(p.key);
+                if (t == nullptr) continue;
+                (InDrainSet(*t) ? holders : others).push_back(p.key);
+            }
+            auto& pool = !holders.empty() ? holders : others;
+            if (pool.empty()) return hostKey;
+            return pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(Rng())];
         }
 
         void ApplyRoles(const std::vector<Live>& snap) {
@@ -1598,10 +1629,11 @@ namespace Shields {
             State.assignedRoles.fill(RoleType::Random);
             const bool meetingDrain = WantsMeetingDrain(snap.size());
             s_nextMeeting = meetingDrain;
+            if (meetingDrain) s_meetingImpKey = PickMeetingImp(snap); else s_meetingImpKey.clear();
             for (const auto& p : snap) {
                 const size_t id = p.pc->fields.PlayerId;
                 if (id >= State.assignedRoles.size()) continue;
-                const bool imp = meetingDrain ? p.isHost : (!p.isHost && KeyIn(s_nextImps, p.key));
+                const bool imp = meetingDrain ? (p.key == s_meetingImpKey) : (!p.isHost && KeyIn(s_nextImps, p.key));
                 State.assignedRolesPlayer[id] = p.pc;
                 State.assignedRoles[id] = imp ? RoleType::Impostor : RoleType::Crewmate;
             }
@@ -1655,13 +1687,11 @@ namespace Shields {
         float RoundLimit() {
             if (s_stage == Stage::Farm) return (std::max)(State.AutoEndTimer, 1.f);
             if (s_keepAlive) return 0.f;
-            if (s_streakTimed) return (std::max)(kStreakDrainSeconds, (std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f));
             return (std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f);
         }
 
         void EvaluateStartInner(float now, const std::vector<Live>& snap) {
             s_wantStart = false;
-            s_streakTimed = false;   // decided again in the drain stage below
             if (s_keepAlive) { s_keepAlive = false; s_stage = s_keepAliveStage; }   // decided again below (a player may have joined)
 
             int presentNonHost = 0;
@@ -1730,11 +1760,9 @@ namespace Shields {
 
             // Force Drain: the players who hold XP are drained first, whoever is waiting for a turn (queued impostors included) has to wait
             const bool forceDrain = State.ShieldsForceDrain;
-            // kMaxMeetingStreak meeting drain rounds were played in a row: the next kRestRounds rounds are not meeting rounds, whatever is waiting
-            const bool streakHit = State.ShieldsDrainMode == 0 && s_restLeft > 0;
 
             if (s_stage == Stage::Farm) {
-                if (forceDrain && drainCount > 0 && !streakHit) {
+                if (forceDrain && drainCount > 0) {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
                     s_drainStarted = true;
@@ -1766,9 +1794,10 @@ namespace Shields {
                 }
 
                 // After the first pass (everybody had a turn) somebody is waiting for a turn alone while others still hold XP: drain
-                // first, so one more player drains and the two farm together. During the first pass the players left over (the last
-                // group) are farmed right away, a 4 player lobby is 2 impostors, then 1.
-                if (s_drainStarted && pendingCount < groupMin && drainCount > 0 && queuedCount == 0 && !streakHit) {
+                // first, so one more player drains and the two farm together (a lone impostor in a big lobby has no teammate to
+                // be shielded with). During the first pass the players left over (the last group) are farmed right away, a 4 player
+                // lobby is 2 impostors, then 1.
+                if (s_drainStarted && pendingCount < groupMin && drainCount > 0 && queuedCount == 0) {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
                     LOG_DEBUG(std::format("Shields: {} player(s) waiting for a turn, {} needed - draining first", pendingCount, groupMin));
@@ -1786,13 +1815,6 @@ namespace Shields {
 
             // ---- drain stage (nobody is impostor)
             s_nextImps.clear();
-            if (streakHit && pendingCount > 0) {
-                // two meeting drains in a row: a farm round comes now, even when only one player is waiting for a turn (or Force Drain is on)
-                s_stage = Stage::Farm;
-                LOG_DEBUG(std::format("Shields: {} meeting drain rounds were played in a row - a farm round now ({} player(s) waiting for a turn, {} rest round(s) left)", kMaxMeetingStreak, pendingCount, s_restLeft));
-                s_status = std::format("Two meeting drains in a row: {} farm / timed round(s) come first", s_restLeft);
-                return;
-            }
             if ((!forceDrain || drainCount == 0) && (pendingCount >= groupMin || queuedCount > 0 || (pendingCount > 0 && drainCount == 0))) {
                 // enough players are waiting for a turn (drained players came back), or nobody holds XP any more: farm again, with as
                 // many impostors as fit
@@ -1820,14 +1842,6 @@ namespace Shields {
             }
             const std::string hold = HoldReason(now, stable);
             if (!hold.empty()) { s_status = hold; return; }
-            if (streakHit && !s_keepAlive) {
-                // nobody is waiting for a farm turn: the next drain round is a long timed one instead of a third meeting round
-                s_streakTimed = true;
-                LOG_DEBUG(std::format("Shields: {} meeting drain rounds were played in a row and nobody is waiting for a turn - a timed drain round of {:.0f}s ({} rest round(s) left)", kMaxMeetingStreak, RoundLimit(), s_restLeft));
-                s_status = std::format("Starting timed drain round ({:.0f}s, rest after two meeting drains: {} left)", RoundLimit(), s_restLeft);
-                s_wantStart = true;
-                return;
-            }
             s_status = std::format("Starting quick round ({} player{})", holders.size(), holders.size() == 1 ? "" : "s");
             s_wantStart = true;
         }
@@ -1976,26 +1990,24 @@ namespace Shields {
                 // compared with the ones before it (the log line is the only way to see it: the limit is checked on the server).
                 s_rateGames.push_back(now);
                 auto count = [&](const std::vector<float>& v, float win) { int n = 0; for (float x : v) if (now - x <= win) n++; return n; };
-                LOG_INFO(std::format("Shields: [RATE] round {} ({}) | games started in the last 1/2/5/10 min: {}/{}/{}/{} | players (re)connected: {}/{}/{}/{} | meeting drains in a row: {} | rest rounds left: {}",
+                LOG_INFO(std::format("Shields: [RATE] round {} ({}) | games started in the last 1/2/5/10 min: {}/{}/{}/{} | players (re)connected: {}/{}/{}/{}",
                     s_round + 1, s_nextMeeting ? "meeting drain" : (s_stage == Stage::Farm ? "farm" : "timed drain"),
                     count(s_rateGames, 60.f), count(s_rateGames, 120.f), count(s_rateGames, 300.f), count(s_rateGames, 600.f),
-                    count(s_rateConns, 60.f), count(s_rateConns, 120.f), count(s_rateConns, 300.f), count(s_rateConns, 600.f), s_meetingStreak + (s_nextMeeting ? 1 : 0), s_restLeft));
+                    count(s_rateConns, 60.f), count(s_rateConns, 120.f), count(s_rateConns, 300.f), count(s_rateConns, 600.f)));
                 while (!s_rateGames.empty() && now - s_rateGames.front() > 900.f) s_rateGames.erase(s_rateGames.begin());
                 while (!s_rateConns.empty() && now - s_rateConns.front() > 900.f) s_rateConns.erase(s_rateConns.begin());
-            }
-            if (s_meetingRound) {
-                if (++s_meetingStreak >= kMaxMeetingStreak) {
-                    s_meetingStreak = 0;
-                    s_restLeft = kRestRounds;   // the next kRestRounds rounds are farm / timed drain rounds
-                }
-            }
-            else if (!s_keepAlive) {
-                s_meetingStreak = 0;
-                if (s_restLeft > 0) s_restLeft--;   // a farm round or a real timed drain round: the server gets its pause
             }
             s_allowEnd.store(false);
             s_meetingCalls = 0;
             s_meetingSeenAt = -1.f;
+            s_roundMeetingImp = s_meetingRound ? s_meetingImpKey : std::string();
+            s_meetingsDone = 0;
+            s_meetingsPlanned = std::clamp(State.ShieldsDrainMeetings, 1, 6);
+            s_votesSent = false;
+            s_betweenAt = -1.f;
+            s_killStage = 0;
+            s_killAt = -1.f;
+            s_victimKey.clear();
             s_ejectSent = false;
             s_lastGrant.store(-1);
             s_quietUntil.store(0.f);
@@ -2019,7 +2031,7 @@ namespace Shields {
             // The turn counts from the moment the round starts, not only once the map has loaded: whoever got impostor has
             // had their turn even if they stay in the lobby afterwards.
             MarkParticipants(snap);
-            LOG_DEBUG(std::format("Shields: round {} started ({}{}, {} impostor(s))", s_round, s_stage == Stage::Farm ? "farm" : "drain", s_meetingRound ? ", meeting" : "", s_meetingRound ? 1 : (int)s_roundImps.size()));
+            LOG_DEBUG(std::format("Shields: round {} started ({}{}, {} impostor(s))", s_round, s_stage == Stage::Farm ? "farm" : "drain", s_meetingRound ? std::format(", {} meeting(s), impostor {}", s_meetingsPlanned, s_roundMeetingImp) : std::string(), s_meetingRound ? 1 : (int)s_roundImps.size()));
         }
 
         void OnLoaded(float now, const std::vector<Live>& snap) {
@@ -2063,10 +2075,21 @@ namespace Shields {
             LOG_DEBUG(std::format("Shields: ending round {} ({:.1f}s after it loaded, end sent {} time(s))", s_round, s_loadedAt >= 0.f ? now - s_loadedAt : 0.f, s_endSends));
         }
 
-        // The meeting drain round: once the game has loaded the host calls a meeting and, when the meeting screen is up, votes himself (the
-        // impostor) out. The crewmates win by vote and the game ends the normal way, without the wait a timed end needs. When the meeting does
-        // not open or the game does not end afterwards, the round ends with the normal end.
+        // The meeting drain round (the impostor is a random player who holds XP, see PickMeetingImp). Once the game has loaded the impostor kills
+        // a random crewmate and a random player reports the body. Every meeting runs on the game's own Discussion Time and Voting Time; all
+        // meetings but the last end with everybody skipping their vote and are followed by an emergency meeting called by a random player.
+        // The last one (Meetings Per Drain Round) votes the impostor out: the crewmates win by vote and the game ends the normal way, never
+        // before the 30 seconds the server pays XP for. When a meeting does not open or the game does not end afterwards, the round ends
+        // with the normal end.
         void MeetingTick(float now, const std::vector<Live>& snap) {
+            auto findLive = [&](const std::string& key) -> const Live* {
+                if (key.empty()) return nullptr;
+                for (const auto& p : snap) if (p.key == key) return &p;
+                return nullptr;
+                };
+            auto isAlive = [](const Live& p) { return p.pd != nullptr && !p.pd->fields.IsDead; };
+            const Live* imp = findLive(s_roundMeetingImp);
+            const bool minOk = (now - s_loadedAt) >= kMinDrainSeconds;
             if (s_endSent) {
                 // the fallback end went out: the same single resend as a timed round
                 if (now - s_endSentAt > kEndRetryAfter) ForceEnd(now, "the game is still running after the end was sent");
@@ -2075,7 +2098,7 @@ namespace Shields {
             if (s_ejectSent) {
                 // The game is only ended once every screen is over: first the vote result / overrule screen (the meeting closing, State.InMeeting
                 // goes false), then the exile screen (State.InExileUI, cleared by ExileController.ReEnableGameplay), then a short pause. That is
-                // still faster than the game's own end, which takes several seconds more after the exile screen.
+                // still faster than the game's own end, which takes several seconds more after the exile screen. Never before the minimum length.
                 if (State.InMeeting) {
                     if (now - s_ejectAt > kMeetingCloseWait) {
                         LOG_DEBUG("Shields: the meeting did not close after the overrule / the votes - ending the game");
@@ -2096,59 +2119,126 @@ namespace Shields {
                         LOG_DEBUG(std::format("Shields: the exile screen is over {:.1f}s after the meeting closed", now - s_meetingClosedAt));
                     }
                     if (now - s_exileOverAt >= kEndAfterExile) {
+                        if (!minOk) { s_status = std::format("Drain round: ending in {:.0f}s (30s minimum)", kMinDrainSeconds - (now - s_loadedAt)); return; }
                         LOG_DEBUG(std::format("Shields: every screen is over - ending the game (crewmates win by vote), {:.1f}s after the game loaded", now - s_loadedAt));
                         SendEnd(now);
                     }
                 }
                 else if (now - s_meetingClosedAt > kClosedMaxWait) {
+                    if (!minOk) return;
                     LOG_DEBUG("Shields: the exile screen never finished - ending the game anyway");
                     SendEnd(now);
                 }
                 return;
             }
+            const bool lastMeeting = s_meetingsDone + 1 >= s_meetingsPlanned;
             if (State.InMeeting) {
                 if (s_meetingSeenAt < 0.f) {
                     s_meetingSeenAt = now;
-                    LOG_DEBUG(std::format("Shields: the meeting is up {:.1f}s after the game loaded", now - s_loadedAt));
+                    s_votesSent = false;
+                    LOG_DEBUG(std::format("Shields: meeting {}/{} is up {:.1f}s after the game loaded", s_meetingsDone + 1, s_meetingsPlanned, now - s_loadedAt));
                 }
-                // The meeting is left to run for Meeting Time (host tab) first, with the discussion / voting countdown on the screen. A round that
-                // is over 14-15s after the load pays nothing, so a short Meeting Time makes a round that pays no XP (it is logged, and the round
-                // is not counted when the server paid nothing).
-                const float voteAt = s_meetingSeenAt + (std::clamp)(State.ShieldsMeetingTime, 0.3f, 120.f);   // Meeting Time (host tab)
-                if (now >= voteAt) {
-                    if ((now - s_loadedAt) + kAfterVotes < kMeetingMinAfterLoad || (now - s_roundStartedAt) + kAfterVotes < kMeetingMinFromStart)
-                        LOG_INFO(std::format("Shields: Meeting Time is short - the round will last about {:.0f}s after the load, XP is only paid for rounds of about {:.0f}s or more", (now - s_loadedAt) + kAfterVotes, kMeetingMinAfterLoad));
-                    // The impostor, the host, is voted out: everybody votes for him (the game's own votes, like real players). The overrule
-                    // (RpcVotingComplete) is not used any more: it needs the list of votes, which cannot be handed over from here, so the game
-                    // threw an exception ("Exception occurred in InnerNetClient_Update") and the meeting just ran out its own timer.
-                    PlayerControl* hostPc = nullptr;
-                    for (const auto& p : snap) if (p.isHost) hostPc = p.pc;
-                    if (hostPc != nullptr) {
-                        for (const auto& p : snap) State.rpcQueue.push(new RpcVotePlayer(p.pc, hostPc));
-                        LOG_DEBUG(std::format("Shields: everybody votes for the impostor ({} votes), {:.1f}s after the meeting came up", snap.size(), now - s_meetingSeenAt));
+                // The meeting runs on the game's own Discussion Time and Voting Time (game settings) first. When the voting time is nearly over
+                // (kVoteLead before it) everybody votes (the game's own votes, like real players): a skip in all meetings but the last, the
+                // impostor in the last one. Voting Time 0 means unlimited voting: the votes go out as soon as the discussion is over.
+                // The overrule (RpcVotingComplete) is not used: it needs the list of votes, which cannot be handed over from here.
+                const int discussion = (std::max)(0, GameOptions().GetInt(app::Int32OptionNames__Enum::DiscussionTime, 15));
+                const int voting = (std::max)(0, GameOptions().GetInt(app::Int32OptionNames__Enum::VotingTime, 120));
+                const float voteAtTimer = voting > 0 ? (float)(discussion + voting) - kVoteLead : (float)discussion + kVoteLead;
+                float meetingTimer = -1.f;
+                try {
+                    auto hud = MeetingHud__TypeInfo->static_fields->Instance;
+                    if (hud != nullptr) meetingTimer = hud->fields.discussionTimer;   // the game's own meeting clock, counted from when the screen opens
+                }
+                catch (...) {}
+                // no readable meeting clock: counted from when the meeting was first seen, plus the opening animation
+                const bool timeUp = meetingTimer >= 0.f ? meetingTimer >= voteAtTimer : (now - s_meetingSeenAt) >= voteAtTimer + 2.5f;
+                const bool voteNow = timeUp && (!lastMeeting || minOk);   // the last vote waits for the minimum game length
+                if (s_votesSent) return;
+                if (voteNow) {
+                    if (lastMeeting) {
+                        PlayerControl* impPc = imp != nullptr ? imp->pc : nullptr;
+                        if (impPc == nullptr) for (const auto& p : snap) if (p.isHost) impPc = p.pc;
+                        if (impPc != nullptr) {
+                            int votes = 0;
+                            for (const auto& p : snap) if (isAlive(p)) { State.rpcQueue.push(new RpcVotePlayer(p.pc, impPc)); votes++; }
+                            LOG_DEBUG(std::format("Shields: meeting {}/{} - everybody votes for the impostor ({} votes), {:.1f}s after it came up (discussion {}s + voting {}s)", s_meetingsDone + 1, s_meetingsPlanned, votes, now - s_meetingSeenAt, discussion, voting));
+                        }
+                        else State.rpcQueue.push(new ShieldsEjectHost(imp != nullptr ? imp->pc : nullptr));
+                        s_ejectSent = true;
+                        s_ejectAt = now;
+                        s_phase = Phase::Ending;
                     }
-                    else State.rpcQueue.push(new ShieldsEjectHost());
-                    s_ejectSent = true;
-                    s_ejectAt = now;
-                    s_phase = Phase::Ending;
+                    else {
+                        int votes = 0;
+                        for (const auto& p : snap) if (isAlive(p)) { State.rpcQueue.push(new RpcVotePlayer(p.pc, p.pc, true)); votes++; }
+                        LOG_DEBUG(std::format("Shields: meeting {}/{} - everybody skips ({} votes), {:.1f}s after it came up", s_meetingsDone + 1, s_meetingsPlanned, votes, now - s_meetingSeenAt));
+                    }
+                    s_votesSent = true;
+                }
+                else {
+                    const float left = voteAtTimer - (meetingTimer >= 0.f ? meetingTimer : (now - s_meetingSeenAt));
+                    s_status = std::format("Meeting {}/{}: {} in {:.0f}s (discussion {}s + voting {}s)", s_meetingsDone + 1, s_meetingsPlanned,
+                        lastMeeting ? "the impostor is voted out" : "everybody skips", (std::max)(0.f, (std::max)(left, lastMeeting && !minOk ? kMinDrainSeconds - (now - s_loadedAt) : 0.f)), discussion, voting);
                 }
                 return;
             }
             if (s_meetingSeenAt >= 0.f) {
-                // the meeting ran out its own timer before the votes went out: the game has counted the result itself, the rest is the same
-                LOG_DEBUG("Shields: the meeting closed by itself before the votes - waiting for the exile screen");
-                s_ejectSent = true;
-                s_ejectAt = now;
-                s_phase = Phase::Ending;
+                // a meeting closed
+                if (lastMeeting) {
+                    // the last meeting ran out its own timer before the votes went out: the game has counted the result itself, the rest is the same
+                    LOG_DEBUG("Shields: the meeting closed by itself before the votes - waiting for the exile screen");
+                    s_ejectSent = true;
+                    s_ejectAt = now;
+                    s_phase = Phase::Ending;
+                    return;
+                }
+                s_meetingsDone++;
+                s_meetingSeenAt = -1.f;
+                s_votesSent = false;
+                s_betweenAt = now;
+                s_meetingCalls = 0;
+                LOG_DEBUG(std::format("Shields: meeting {}/{} is over ({:.1f}s after the game loaded)", s_meetingsDone, s_meetingsPlanned, now - s_loadedAt));
                 return;
             }
-            // The meeting is called Meeting Delay seconds after the game has loaded (calling it right away glitched the game).
-            if (s_meetingCalls == 0 && now - s_loadedAt < kMeetingDelay) return;
+            // ---- no meeting is up: the kill and the body report first, later meetings are emergency meetings
+            if (s_betweenAt >= 0.f) {
+                if (State.InExileUI || now - s_betweenAt < kBetweenMeetings) { s_status = std::format("Meeting {}/{} is over: the next one is called soon", s_meetingsDone, s_meetingsPlanned); return; }
+                s_betweenAt = -1.f;
+            }
+            if (s_meetingsDone == 0 && s_killStage == 0) {
+                if (now - s_loadedAt < kKillDelay) return;
+                const Live* victim = nullptr;
+                std::vector<const Live*> pool;
+                for (const auto& p : snap) if (isAlive(p) && (imp == nullptr || p.key != imp->key)) pool.push_back(&p);
+                if (!pool.empty()) victim = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(Rng())];
+                if (imp != nullptr && victim != nullptr && isAlive(*imp)) {
+                    State.rpcQueue.push(new RpcMurderPlayer(imp->pc, victim->pc));
+                    s_victimKey = victim->key;
+                    s_killStage = 1;
+                    s_killAt = now;
+                    LOG_DEBUG(std::format("Shields: the impostor ({}) kills {}", imp->name, victim->name));
+                    return;
+                }
+                LOG_DEBUG("Shields: nobody to kill (no impostor or victim in the game) - the first meeting is an emergency meeting");
+                s_killStage = 2;
+            }
+            if (s_killStage == 1) {
+                if (now - s_killAt < kReportAfterKill) return;
+                const Live* v = findLive(s_victimKey);
+                LOG_DEBUG(std::format("Shields: {} is {} {:.1f}s after the kill - reporting the body", v != nullptr ? v->name : s_victimKey, v != nullptr && v->pd != nullptr && v->pd->fields.IsDead ? "dead" : "NOT dead", now - s_killAt));
+                s_killStage = 2;
+            }
+            // The meeting is called by a random player who is alive (the body of the victim for the first one, else an emergency meeting).
             if (s_meetingCalls == 0 || (now - s_meetingCalledAt > kMeetingRetryAfter && s_meetingCalls < kMaxMeetingCalls)) {
-                State.rpcQueue.push(new ShieldsCallMeeting(s_meetingCalls + 1));
+                std::vector<const Live*> pool;
+                for (const auto& p : snap) if (isAlive(p)) pool.push_back(&p);
+                PlayerControl* reporter = pool.empty() ? nullptr : pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(Rng())]->pc;
+                const Live* v = (s_meetingsDone == 0) ? findLive(s_victimKey) : nullptr;
+                State.rpcQueue.push(new ShieldsCallMeeting(s_meetingCalls + 1, reporter, v != nullptr ? v->pc : nullptr));
                 s_meetingCalls++;
                 s_meetingCalledAt = now;
-                LOG_DEBUG(std::format("Shields: calling the meeting ({}x, {:.1f}s after the game loaded)", s_meetingCalls, now - s_loadedAt));
+                LOG_DEBUG(std::format("Shields: calling meeting {}/{} ({}, {}x, {:.1f}s after the game loaded)", s_meetingsDone + 1, s_meetingsPlanned, v != nullptr ? "body report" : "emergency", s_meetingCalls, now - s_loadedAt));
                 return;
             }
             if (now - s_meetingCalledAt > kMeetingRetryAfter) {
@@ -2382,7 +2472,7 @@ namespace Shields {
             }
 
             if (s_meetingRound) {
-                s_allowEnd.store(true);   // the game may end by itself once the impostor is out
+                s_allowEnd.store((now - s_loadedAt) >= kMinDrainSeconds);   // the game may end by itself once the impostor is out, never before the 30s the server pays XP for
                 s_crumb = "MeetingTick";
                 MeetingTick(now, snap);
                 return;

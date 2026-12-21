@@ -462,98 +462,23 @@ namespace SettingsTab {
 
 			if (State.UseCustomServer) {
 				static char ipBuffer[128] = "";
+				static bool ipFieldActive = false;
 
-				if (ipBuffer[0] == '\0' && !State.CustomServerIp.empty()) {
+				// follows the setting while it is not being typed in (the Game tab can paste a server into it)
+				if (!ipFieldActive) {
 					strncpy_s(ipBuffer, State.CustomServerIp.c_str(), sizeof(ipBuffer));
 				}
 
 				if (ImGui::InputText("Server IP", ipBuffer, sizeof(ipBuffer))) {
 					State.CustomServerIp = ipBuffer;
 				}
+				ipFieldActive = ImGui::IsItemActive();
 
 				int port = static_cast<int>(State.CustomServerPort);
 				if (ImGui::InputInt("Server Port", &port, 1, 100)) {
 					if (port < 1) port = 1;
 					if (port > 65535) port = 65535;
 					State.CustomServerPort = static_cast<uint16_t>(port);
-				}
-			}
-
-			ImGui::Dummy(ImVec2(0, 8) * State.dpiScale);
-			ImGui::Separator();
-			ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
-
-			ImGui::Text("Glitched Servers (for Auto Level Farm)", ImVec4(1.f, 1.f, 1.f, 1.f));
-			ImGui::TextDisabled("Add known glitched-code IP:Port pairs. When the current one stops");
-			ImGui::TextDisabled("being glitched, Auto Level Farm switches to the next one automatically.");
-			ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
-
-			static char glitchLabelBuf[64] = "";
-			static char glitchIpBuf[64] = "";
-			static int glitchPortVal = 22023;
-
-			ImGui::SetNextItemWidth(150 * State.dpiScale);
-			ImGui::InputText("Label##glitchsrv", glitchLabelBuf, sizeof(glitchLabelBuf));
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(150 * State.dpiScale);
-			ImGui::InputText("IP##glitchsrv", glitchIpBuf, sizeof(glitchIpBuf));
-			ImGui::SameLine();
-			ImGui::SetNextItemWidth(100 * State.dpiScale);
-			if (ImGui::InputInt("Port##glitchsrv", &glitchPortVal, 1, 100)) {
-				if (glitchPortVal < 1) glitchPortVal = 1;
-				if (glitchPortVal > 65535) glitchPortVal = 65535;
-			}
-
-			if (AnimatedButton("Add Server") && glitchIpBuf[0] != '\0') {
-				Settings::GlitchedServer entry;
-				entry.Label = glitchLabelBuf[0] != '\0'
-					? std::string(glitchLabelBuf)
-					: std::format("Server {}", State.GlitchFarmServerList.size() + 1);
-				entry.Ip = glitchIpBuf;
-				entry.Port = static_cast<uint16_t>(glitchPortVal);
-				State.GlitchFarmServerList.push_back(entry);
-
-				glitchLabelBuf[0] = '\0';
-				glitchIpBuf[0] = '\0';
-				glitchPortVal = 22023;
-				State.Save();
-			}
-
-			ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
-
-			if (State.GlitchFarmServerList.empty()) {
-				ImGui::TextDisabled("No servers added yet - falls back to the single Custom Server above.");
-			}
-			else {
-				int removeIndex = -1;
-				for (int i = 0; i < (int)State.GlitchFarmServerList.size(); i++) {
-					ImGui::PushID(i);
-					auto& srv = State.GlitchFarmServerList[i];
-
-					bool isActive = State.AutoLevelFarmActive
-						&& (i == (State.GlitchFarmServerIndex % (int)State.GlitchFarmServerList.size()));
-
-					ImGui::Text("%d.", i + 1);
-					ImGui::SameLine();
-					if (isActive)
-						ImGui::TextColored(ImVec4(0.f, 1.f, 0.f, 1.f), "%s - %s:%u (active)",
-							srv.Label.c_str(), srv.Ip.c_str(), srv.Port);
-					else
-						ImGui::Text("%s - %s:%u", srv.Label.c_str(), srv.Ip.c_str(), srv.Port);
-
-					ImGui::SameLine();
-					if (AnimatedButton("Remove")) {
-						removeIndex = i;
-					}
-
-					ImGui::PopID();
-				}
-
-				if (removeIndex >= 0) {
-					State.GlitchFarmServerList.erase(State.GlitchFarmServerList.begin() + removeIndex);
-					if (State.GlitchFarmServerIndex >= (int)State.GlitchFarmServerList.size())
-						State.GlitchFarmServerIndex = 0;
-					State.Save();
 				}
 			}
 

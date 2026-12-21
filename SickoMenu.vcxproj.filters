@@ -331,10 +331,11 @@
     <ClCompile Include="hooks\PlayerBanData.cpp">
       <Filter>hooks</Filter>
     </ClCompile>
-    <ClCompile Include="shields.cpp">
+    <ClCompile Include="user\noclip_hijack.cpp">
       <Filter>user</Filter>
     </ClCompile>
-    <ClCompile Include="user\noclip_hijack.cpp">
+    <ClCompile Include="user\shields.cpp" />
+    <ClCompile Include="user\glitchsearch.cpp">
       <Filter>user</Filter>
     </ClCompile>
   </ItemGroup>
@@ -528,10 +529,11 @@
     <ClInclude Include="user\state.hpp">
       <Filter>user</Filter>
     </ClInclude>
-    <ClInclude Include="shields.h">
+    <ClInclude Include="user\noclip_hijack.h">
       <Filter>user</Filter>
     </ClInclude>
-    <ClInclude Include="user\noclip_hijack.h">
+    <ClInclude Include="user\shields.h" />
+    <ClInclude Include="user\glitchsearch.h">
       <Filter>user</Filter>
     </ClInclude>
   </ItemGroup>

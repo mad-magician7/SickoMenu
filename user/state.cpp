@@ -384,9 +384,20 @@ void Settings::Load() {
         JSON_TRYGET("ShieldsFreezeFarmers", this->ShieldsFreezeFarmers);
         JSON_TRYGET("ShieldsForceDrain", this->ShieldsForceDrain);
         JSON_TRYGET("ShieldsDrainMode", this->ShieldsDrainMode);
+        JSON_TRYGET("ShieldsDrainMeetings", this->ShieldsDrainMeetings);
         JSON_TRYGET("ShieldsDrainTimer", this->ShieldsDrainTimer);
+        JSON_TRYGET("GlitchSearchGameSeconds", this->GlitchSearchGameSeconds);
+        JSON_TRYGET("GlitchSearchCheckDelay", this->GlitchSearchCheckDelay);
+        JSON_TRYGET("GlitchSearchLobbyGap", this->GlitchSearchLobbyGap);
+        JSON_TRYGET("GlitchSearchAddToServerList", this->GlitchSearchAddToServerList);
+        JSON_TRYGET("GlitchSearchStopOnFind", this->GlitchSearchStopOnFind);
+        JSON_TRYGET("GlitchSearchAddToRotation", this->GlitchSearchAddToRotation);
+        JSON_TRYGET("GlitchSearchLobbiesPerServer", this->GlitchSearchLobbiesPerServer);
+        JSON_TRYGET("GlitchSearchPatchedAfter", this->GlitchSearchPatchedAfter);
+        JSON_TRYGET("GlitchSearchRealLevel", this->GlitchSearchRealLevel);
+        this->GlitchSearchLobbiesPerServer = std::clamp(this->GlitchSearchLobbiesPerServer, 1, 1000);
+        this->GlitchSearchPatchedAfter = std::clamp(this->GlitchSearchPatchedAfter, 0, 100);
         JSON_TRYGET("ShieldsEndScreenTime", this->ShieldsEndScreenTime);
-        JSON_TRYGET("ShieldsMeetingTime", this->ShieldsMeetingTime);
         JSON_TRYGET("ShieldsLobbyCapacity", this->ShieldsLobbyCapacity);
         this->ShieldsMaxImpostors = std::clamp(this->ShieldsMaxImpostors, 1, 4);
         this->ShieldsProtectDelayMs = std::clamp(this->ShieldsProtectDelayMs, 10, 1000);
@@ -394,9 +405,9 @@ void Settings::Load() {
         this->ShieldsLobbySettle = std::clamp(this->ShieldsLobbySettle, 0.f, 30.f);
         this->ShieldsRoundGap = std::clamp(this->ShieldsRoundGap, 5, 300);
         this->ShieldsDrainMode = std::clamp(this->ShieldsDrainMode, 0, 1);
+        this->ShieldsDrainMeetings = std::clamp(this->ShieldsDrainMeetings, 1, 6);
         this->ShieldsDrainTimer = std::clamp(this->ShieldsDrainTimer, 30.f, 600.f);
         this->ShieldsEndScreenTime = std::clamp(this->ShieldsEndScreenTime, 0.f, 30.f);
-        this->ShieldsMeetingTime = std::clamp(this->ShieldsMeetingTime, 0.3f, 120.f);
         this->ShieldsLobbyCapacity = std::clamp(this->ShieldsLobbyCapacity, 4, 15);
         JSON_TRYGET("AutoOpenDoors", this->AutoOpenDoors);
         JSON_TRYGET("MoveInVentAndShapeshift", this->MoveInVentAndShapeshift);
@@ -742,6 +753,36 @@ void Settings::Load() {
                 if (item.contains("Code"))     l.Code = item["Code"].get<std::string>();
                 if (item.contains("HostName")) l.HostName = item["HostName"].get<std::string>();
                 this->LobbyHistory.push_front(l);
+            }
+        }
+
+        if (j.contains("GlitchSearchTargets") && j["GlitchSearchTargets"].is_array()) {
+            this->GlitchSearchTargets.clear();
+            for (auto& item : j["GlitchSearchTargets"]) {
+                Settings::GlitchSearchTarget t;
+                if (item.contains("Label"))   t.Label = item["Label"].get<std::string>();
+                if (item.contains("Region"))  t.Region = item["Region"].get<std::string>();
+                if (item.contains("Ip"))      t.Ip = item["Ip"].get<std::string>();
+                if (item.contains("Port"))    t.Port = item["Port"].get<uint16_t>();
+                if (item.contains("Enabled")) t.Enabled = item["Enabled"].get<bool>();
+                if (item.contains("Patched")) t.Patched = item["Patched"].get<bool>();
+                if (item.contains("Tested"))  t.Tested = item["Tested"].get<int>();
+                if (item.contains("Found"))   t.Found = item["Found"].get<int>();
+                this->GlitchSearchTargets.push_back(t);
+            }
+        }
+
+        if (j.contains("GlitchLobbyFinds") && j["GlitchLobbyFinds"].is_array()) {
+            this->GlitchLobbyFinds.clear();
+            for (auto& item : j["GlitchLobbyFinds"]) {
+                Settings::GlitchLobbyFind f;
+                if (item.contains("Code"))        f.Code = item["Code"].get<std::string>();
+                if (item.contains("Ip"))          f.Ip = item["Ip"].get<std::string>();
+                if (item.contains("Time"))        f.Time = item["Time"].get<std::string>();
+                if (item.contains("Port"))        f.Port = item["Port"].get<uint16_t>();
+                if (item.contains("LevelBefore")) f.LevelBefore = item["LevelBefore"].get<int>();
+                if (item.contains("LevelAfter"))  f.LevelAfter = item["LevelAfter"].get<int>();
+                this->GlitchLobbyFinds.push_back(f);
             }
         }
 
@@ -1154,9 +1195,38 @@ void Settings::Save() {
                 { "ShieldsFreezeFarmers", this->ShieldsFreezeFarmers },
                 { "ShieldsForceDrain", this->ShieldsForceDrain },
                 { "ShieldsDrainMode", this->ShieldsDrainMode },
+                { "ShieldsDrainMeetings", this->ShieldsDrainMeetings },
                 { "ShieldsDrainTimer", this->ShieldsDrainTimer },
+                { "GlitchSearchGameSeconds", this->GlitchSearchGameSeconds },
+                { "GlitchSearchCheckDelay", this->GlitchSearchCheckDelay },
+                { "GlitchSearchLobbyGap", this->GlitchSearchLobbyGap },
+                { "GlitchSearchAddToServerList", this->GlitchSearchAddToServerList },
+                { "GlitchSearchStopOnFind", this->GlitchSearchStopOnFind },
+                { "GlitchSearchAddToRotation", this->GlitchSearchAddToRotation },
+                { "GlitchSearchLobbiesPerServer", this->GlitchSearchLobbiesPerServer },
+                { "GlitchSearchPatchedAfter", this->GlitchSearchPatchedAfter },
+                { "GlitchSearchRealLevel", this->GlitchSearchRealLevel },
+                { "GlitchSearchTargets", [&]() {
+                    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+                    for (const auto& t : this->GlitchSearchTargets) {
+                        arr.push_back({
+                            { "Label", t.Label }, { "Region", t.Region }, { "Ip", t.Ip }, { "Port", t.Port },
+                            { "Enabled", t.Enabled }, { "Patched", t.Patched }, { "Tested", t.Tested }, { "Found", t.Found }
+                        });
+                    }
+                    return arr;
+                }() },
+                { "GlitchLobbyFinds", [&]() {
+                    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+                    for (const auto& f : this->GlitchLobbyFinds) {
+                        arr.push_back({
+                            { "Code", f.Code }, { "Ip", f.Ip }, { "Port", f.Port }, { "Time", f.Time },
+                            { "LevelBefore", f.LevelBefore }, { "LevelAfter", f.LevelAfter }
+                        });
+                    }
+                    return arr;
+                }() },
                 { "ShieldsEndScreenTime", this->ShieldsEndScreenTime },
-                { "ShieldsMeetingTime", this->ShieldsMeetingTime },
                 { "ShieldsLobbyCapacity", this->ShieldsLobbyCapacity },
                 { "AutoOpenDoors", this->AutoOpenDoors },
                 { "MoveInVentAndShapeshift", this->MoveInVentAndShapeshift },

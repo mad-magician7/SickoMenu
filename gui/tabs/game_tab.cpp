@@ -6,6 +6,7 @@
 #include "state.hpp"
 #include "logger.h"
 #include "toasts.hpp"
+#include "glitchsearch.h"
 
 extern bool AutoStartFarmEnabled();
 extern void SetAutoStartFarmEnabled(bool);
@@ -912,7 +913,7 @@ namespace GameTab {
                     for (size_t i = 0; i < wordDisplayStrings.size(); i++)
                         wordVector[i] = wordDisplayStrings[i].c_str();
                     CustomListBoxInt("Word to Remove", &selectedWordIndex, wordVector);
-                    
+
                     int badWordMode = State.SMAC_BadWords[selectedWordIndex].second ? 1 : 0;
                     if (CustomListBoxInt("Detection Mode##badwords", &badWordMode, SMAC_DETECTION_MODES, 130.0f * State.dpiScale)) {
                         State.SMAC_BadWords[selectedWordIndex].second = (badWordMode == 1);
@@ -956,7 +957,7 @@ namespace GameTab {
                     for (size_t i = 0; i < startWordDisplayStrings.size(); i++)
                         startWordVector[i] = startWordDisplayStrings[i].c_str();
                     CustomListBoxInt("Start Word to Remove", &selectedStartWordIndex, startWordVector);
-                    
+
                     int startWordMode = State.SMAC_StartWords[selectedStartWordIndex].second ? 1 : 0;
                     if (CustomListBoxInt("Detection Mode##startwords", &startWordMode, SMAC_DETECTION_MODES, 130.0f * State.dpiScale)) {
                         State.SMAC_StartWords[selectedStartWordIndex].second = (startWordMode == 1);
@@ -987,6 +988,178 @@ namespace GameTab {
                 }
                 if (State.AutoLevelFarmActive) {
                     ImGui::Text("%s", FarmStatusLine().c_str());
+                }
+                ImGui::Dummy(ImVec2(0, 1) * State.dpiScale);
+            }
+            {
+                // Glitch Lobby Search: keeps creating lobbies (Lobbies Per Server on each server of the rotation list, then the next server), ends a
+                // game in each and reads the saved level AFTER it: level 1 = glitched lobby (saved), the real level back = normal lobby (left).
+                auto tip = [](const char* text) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text); };
+                ToggleButton("Glitch Lobby Search", &State.GlitchLobbySearch);
+                if (!GlitchSearch::StatusLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::StatusLine().c_str());
+                if (!GlitchSearch::TotalsLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::TotalsLine().c_str());
+                if (ImGui::CollapsingHeader("Glitch Lobby Search: settings and servers")) {
+                    ImGui::Indent(8 * State.dpiScale);
+                    const float dpi = State.dpiScale;
+                    ImGui::Text("Timing");
+                    ImGui::Dummy(ImVec2(0, 3) * dpi);
+                    ImGui::SetNextItemWidth(55 * dpi);
+                    if (ImGui::InputFloat("Game Time##glitchsearch", &State.GlitchSearchGameSeconds, 0.f, 0.f, "%.1f")) State.GlitchSearchGameSeconds = (std::clamp)(State.GlitchSearchGameSeconds, 1.f, 60.f);
+                    if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                    tip("Seconds the test game runs before it is ended.");
+                    ImGui::SameLine(0, 14 * dpi);
+                    ImGui::SetNextItemWidth(55 * dpi);
+                    if (ImGui::InputFloat("Check Delay##glitchsearch", &State.GlitchSearchCheckDelay, 0.f, 0.f, "%.1f")) State.GlitchSearchCheckDelay = (std::clamp)(State.GlitchSearchCheckDelay, 0.5f, 30.f);
+                    if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                    tip("Seconds after the server's XP result before the level is read.");
+                    ImGui::SameLine(0, 14 * dpi);
+                    ImGui::SetNextItemWidth(55 * dpi);
+                    if (ImGui::InputFloat("Lobby Gap##glitchsearch", &State.GlitchSearchLobbyGap, 0.f, 0.f, "%.1f")) State.GlitchSearchLobbyGap = (std::clamp)(State.GlitchSearchLobbyGap, 1.f, 120.f);
+                    if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                    tip("Seconds between leaving a lobby and creating the next one. Too short and the server may refuse you.");
+
+                    ImGui::SetNextItemWidth(55 * dpi);
+                    if (ImGui::InputInt("Lobbies Per Server##glitchsearch", &State.GlitchSearchLobbiesPerServer, 0, 0)) State.GlitchSearchLobbiesPerServer = (std::clamp)(State.GlitchSearchLobbiesPerServer, 1, 1000);
+                    if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
+                    tip("Lobbies made in one region before the next region is used.");
+
+                    if (ToggleButton("Stop When Found", &State.GlitchSearchStopOnFind)) State.Save();
+                    tip("Off: a glitched lobby is saved and the search goes on. On: the search stops and you stay in that lobby.");
+
+                    ImGui::Dummy(ImVec2(0, 4) * dpi);
+                    ImGui::Separator();
+                    ImGui::Text("Servers");
+                    ImGui::Dummy(ImVec2(0, 3) * dpi);
+                    {
+                        // the regions: names with their lobby counts on one line, the Use Now buttons under them
+                        const float base = ImGui::GetCursorPosX();
+                        const int n = (int)State.GlitchSearchTargets.size();
+                        // equal columns, only as wide as the longest name (with its counts) plus a small gap
+                        float colW = 0.f;
+                        for (int i = 0; i < n; i++) {
+                            auto& t = State.GlitchSearchTargets[i];
+                            const float w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(std::format("{}  {} / {}", t.Label, t.Tested, t.Found).c_str()).x;
+                            if (w > colW) colW = w;
+                        }
+                        colW += 16 * dpi;
+                        for (int row = 0; row * 3 < n; row++) {
+                            for (int c = 0; c < 3 && row * 3 + c < n; c++) {
+                                const int i = row * 3 + c;
+                                auto& t = State.GlitchSearchTargets[i];
+                                ImGui::PushID(i + 9000);
+                                if (c > 0) ImGui::SameLine(base + c * colW);
+                                if (ImGui::Checkbox(std::format("{}  {} / {}", t.Label, t.Tested, t.Found).c_str(), &t.Enabled)) State.Save();
+                                tip("Checked = in the rotation. Unchecked = skipped.\nTested / glitched lobbies.");
+                                ImGui::PopID();
+                            }
+                            for (int c = 0; c < 3 && row * 3 + c < n; c++) {
+                                const int i = row * 3 + c;
+                                ImGui::PushID(i + 9500);
+                                if (c > 0) ImGui::SameLine(base + c * colW);
+                                if (AnimatedButton("Use Now")) State.GlitchSearchSwitchTo = i;
+                                tip("The next lobby is made in this region right away, and its count starts again.");
+                                ImGui::PopID();
+                            }
+                        }
+                    }
+
+                    ImGui::Dummy(ImVec2(0, 4) * dpi);
+                    ImGui::Separator();
+                    ImGui::Text("Glitched Servers");
+                    ImGui::Dummy(ImVec2(0, 3) * dpi);
+                    {
+                        // the glitched servers: found by the search (last 4 letters of the code, IP, port) or added by hand
+                        static char gsCode[16] = "";
+                        static char gsIp[64] = "";
+                        static int gsPort = 22023;
+                        ImGui::SetNextItemWidth(60 * dpi);
+                        ImGui::InputTextWithHint("##gscode", "Code", gsCode, sizeof(gsCode));
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(140 * dpi);
+                        ImGui::InputTextWithHint("##gsip", "IP", gsIp, sizeof(gsIp));
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(70 * dpi);
+                        ImGui::InputInt("##gsport", &gsPort, 0, 0);
+                        ImGui::SameLine();
+                        if (AnimatedButton("Add Server##gs") && gsIp[0] != '\0') {
+                            gsPort = (std::clamp)(gsPort, 1, 65535);
+                            Settings::GlitchedServer entry;
+                            std::string code = gsCode;
+                            if (code.size() > 4) code = code.substr(code.size() - 4);   // only the last 4 letters matter
+                            entry.Label = code.empty() ? std::format("Server {}", State.GlitchFarmServerList.size() + 1) : code;
+                            entry.Ip = gsIp;
+                            entry.Port = (uint16_t)gsPort;
+                            State.GlitchFarmServerList.push_back(entry);
+                            gsCode[0] = '\0'; gsIp[0] = '\0'; gsPort = 22023;
+                            State.Save();
+                        }
+                        if (AnimatedButton("Paste IP:Port To Custom Server")) {
+                            std::string ip; int port = 0;
+                            const char* clip = ImGui::GetClipboardText();
+                            std::vector<std::string> tokens;
+                            if (clip != nullptr) {
+                                std::string cur;
+                                for (const char* c = clip; ; c++) {
+                                    if (*c == '\0' || *c == ' ' || *c == '\t' || *c == '\r' || *c == '\n' || *c == ',' || *c == ';') {
+                                        if (!cur.empty()) tokens.push_back(cur);
+                                        cur.clear();
+                                        if (*c == '\0') break;
+                                    }
+                                    else cur += *c;
+                                }
+                            }
+                            for (size_t k = 0; k < tokens.size() && port == 0; k++) {
+                                const size_t colon = tokens[k].rfind(':');
+                                if (colon != std::string::npos && colon > 0 && colon + 1 < tokens[k].size()) {
+                                    const int p = atoi(tokens[k].c_str() + colon + 1);
+                                    if (p >= 1 && p <= 65535) { ip = tokens[k].substr(0, colon); port = p; }
+                                }
+                                else if (k + 1 < tokens.size() && tokens[k].find('.') != std::string::npos) {
+                                    const int p = atoi(tokens[k + 1].c_str());
+                                    if (p >= 1 && p <= 65535) { ip = tokens[k]; port = p; }
+                                }
+                            }
+                            if (!ip.empty() && port > 0) {
+                                State.CustomServerIp = ip;
+                                State.CustomServerPort = (uint16_t)port;
+                                State.UseCustomServer = true;
+                                State.Save();
+                                Toasts::AddToast("Custom Server", std::format("Set to {}:{}", ip, port));
+                            }
+                            else Toasts::AddToast("Custom Server", "The clipboard has no IP:port");
+                        }
+                        tip("Puts the IP and port from your clipboard into the Custom Server Settings (Settings tab) and turns them on.");
+
+                        const float base = ImGui::GetCursorPosX();
+                        const float colIp = base + 60 * dpi, colCreate = base + 255 * dpi, colCopy = base + 327 * dpi, colRemove = base + 389 * dpi;
+                        int removeIndex = -1;
+                        for (int i = 0; i < (int)State.GlitchFarmServerList.size(); i++) {
+                            auto& srv = State.GlitchFarmServerList[i];
+                            ImGui::PushID(i + 7000);
+                            std::string name = srv.Label;
+                            const size_t paren = name.find(" (");
+                            if (paren != std::string::npos) name = name.substr(0, paren);
+                            if (name.rfind("Found ", 0) == 0) name = name.substr(6);
+                            if (name.size() > 4 && name.find(' ') == std::string::npos) name = name.substr(name.size() - 4);
+                            ImGui::TextColored(ImVec4(0.4f, 1.f, 0.4f, 1.f), "%s", name.c_str());
+                            ImGui::SameLine(colIp);
+                            ImGui::Text("%s:%u", srv.Ip.c_str(), (unsigned)srv.Port);
+                            ImGui::SameLine(colCreate);
+                            if (AnimatedButton("Create") && !State.GlitchLobbySearch) GlitchSearch::CreateOn(srv.Ip, srv.Port);
+                            tip("Creates a lobby on this IP and port.");
+                            ImGui::SameLine(colCopy);
+                            if (AnimatedButton("Copy")) ImGui::SetClipboardText(std::format("{}:{}", srv.Ip, srv.Port).c_str());
+                            ImGui::SameLine(colRemove);
+                            if (AnimatedButton("Remove")) removeIndex = i;
+                            ImGui::PopID();
+                        }
+                        if (removeIndex >= 0) {
+                            State.GlitchFarmServerList.erase(State.GlitchFarmServerList.begin() + removeIndex);
+                            if (State.GlitchFarmServerIndex >= (int)State.GlitchFarmServerList.size()) State.GlitchFarmServerIndex = 0;
+                            State.Save();
+                        }
+                    }
+                    ImGui::Unindent(8 * State.dpiScale);
                 }
                 ImGui::Dummy(ImVec2(0, 1) * State.dpiScale);
             }
@@ -1609,11 +1782,11 @@ namespace GameTab {
                         for (auto& rp : State.PlayerHistory) if (rp.FriendCode == fc) { exists = true; break; }
                         if (exists) continue;
 
-                    std::string platform = "Unknown (Unknown)";
-                    auto client = app::InnerNetClient_GetClientFromCharacter((InnerNetClient*)(*Game::pAmongUsClient), pctrl, NULL);
-                    if (client != nullptr && client->fields.PlatformData != nullptr && pctrl->fields._.OwnerId == client->fields.Id) {
-                        platform = GetPlatformName(client->fields.PlatformData->fields.Platform, true);
-                    }
+                        std::string platform = "Unknown (Unknown)";
+                        auto client = app::InnerNetClient_GetClientFromCharacter((InnerNetClient*)(*Game::pAmongUsClient), pctrl, NULL);
+                        if (client != nullptr && client->fields.PlatformData != nullptr && pctrl->fields._.OwnerId == client->fields.Id) {
+                            platform = GetPlatformName(client->fields.PlatformData->fields.Platform, true);
+                        }
 
                         std::string lcname = name;
                         std::transform(lcname.begin(), lcname.end(), lcname.begin(), ::tolower);

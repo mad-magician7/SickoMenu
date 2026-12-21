@@ -162,9 +162,9 @@ public:
     bool ShieldsForceDrain = false;        // drain the players who hold XP first: players waiting for a turn are ignored until nobody holds XP any more
     bool ShieldsFreezeFarmers = false;     // farm rounds: the impostors and the players they farm on are teleported to a vent and frozen (per client speed 0, like Hydra's Freeze Player)
     int ShieldsLobbyCapacity = 15;         // max players while the lobby waits (4-15); the lobby switches to 15 when a game is started and back when it is over
-    float ShieldsMeetingTime = 10.f;       // meeting drain: seconds the meeting stays up (the discussion / voting screen) before everybody votes the impostor out
     float ShieldsEndScreenTime = 4.f;      // seconds the host stays on the end screen (the XP / level screen) before pressing "next game"; 0 = straight away
-    int ShieldsDrainMode = 0;              // how a drain round ends: 0 = with a meeting (the host is the impostor, calls it and votes himself out), 1 = with the 30 second timer
+    int ShieldsDrainMode = 0;              // how a drain round ends: 0 = with meetings (a random player who holds XP is the impostor, kills one crewmate, the body is reported, then skip votes, and the last meeting votes the impostor out), 1 = with the 30 second timer
+    int ShieldsDrainMeetings = 2;          // meetings in a drain round by meeting (1-6): all but the last are skipped by everybody, the last one votes the impostor out
     float ShieldsDrainTimer = 30.f;        // seconds for a timed XP-drain round (30s minimum for XP credit)
     bool NoGameEnd = false;
     bool ChatSpam = false;
@@ -211,6 +211,42 @@ public:
     std::vector<GlitchedServer> GlitchFarmServerList;
     int GlitchFarmServerIndex = 0;
     int GlitchFarmFailStreak = 0; // consecutive failed attempts on the current server
+
+    // Glitch Lobby Search (Game tab > Utils): creates lobbies and ends a game in each one until the saved level resets to 1
+    bool GlitchLobbySearch = false;               // runtime only (never saved, so the game does not start creating lobbies by itself)
+    float GlitchSearchGameSeconds = 5.f;          // how long the test game runs before it is ended
+    float GlitchSearchCheckDelay = 3.f;           // seconds after the server's XP result before the saved level is read
+    float GlitchSearchLobbyGap = 5.f;             // seconds between leaving a normal lobby and creating the next one
+    bool GlitchSearchAddToServerList = true;      // a found lobby's IP and port also go into the Glitched Servers list (settings)
+    bool GlitchSearchStopOnFind = false;          // off = a found lobby is saved and the search goes on with the next lobby
+    bool GlitchSearchAddToRotation = true;        // a found lobby's IP and port join the rotation list below
+    int GlitchSearchLobbiesPerServer = 30;        // lobbies made on one server of the rotation before the next one
+    int GlitchSearchPatchedAfter = 3;             // a game server (IP:port) that gives this many normal lobbies in a row is "patched" and skipped (0 = never)
+    int GlitchSearchRealLevel = 0;                // raw saved level last seen above 1 (a glitched lobby leaves the level at 1 until the next game is ended)
+    struct GlitchSearchTarget {
+        std::string Label;
+        std::string Region;                       // not empty = an official region (Asia, Europe, North America), else Ip:Port is a game server
+        std::string Ip;
+        uint16_t Port = 22023;
+        bool Enabled = true;
+        bool Patched = false;                     // its lobbies stopped resetting the level
+        int Tested = 0, Found = 0;
+        bool Unavailable = false;                 // runtime only: the region could not be switched to
+        int NormalInRow = 0;                      // runtime only: normal lobbies in a row on this server
+    };
+    std::vector<GlitchSearchTarget> GlitchSearchTargets;
+    int GlitchSearchSwitchTo = -1;                // runtime only: "Use Now" - the next lobby is made on this server of the list
+    // runtime only, never saved: a game server (IP:port) the next lobbies are made on, used by the Glitch Lobby Search and its Create button.
+    // It goes before the Custom Server Settings and leaves them alone, so nothing has to be switched back (and nothing stays on in the config).
+    bool ServerOverrideActive = false;
+    std::string ServerOverrideIp;
+    uint16_t ServerOverridePort = 22023;
+    struct GlitchLobbyFind {
+        std::string Code, Ip, Time;
+        uint16_t Port = 22023;
+        int LevelBefore = 0, LevelAfter = 0;      // raw saved levels (shown +1)
+    };
+    std::vector<GlitchLobbyFind> GlitchLobbyFinds;
     std::unordered_map<std::string, std::string> LobbyHostCache;
     int LobbyHistoryLimit = 20;
     static const int LobbyHistoryMaxStored = 50;

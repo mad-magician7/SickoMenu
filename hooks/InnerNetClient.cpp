@@ -19,6 +19,7 @@
 #include <cstring>
 #include "achievements.hpp"
 #include "shields.h"
+#include "glitchsearch.h"
 
 using namespace std::string_view_literals;
 
@@ -331,6 +332,7 @@ static int LogXpGrant(EndGameResult* r) {
         ReadU32Field(g, "XpRequiredToLevelUp", bar); ReadU32Field(g, "XpRequiredToLevelUpNextLevel", barNext);
         ReadU32Field(g, "OldLevel", oldLvl); ReadU32Field(g, "NewLevel", newLvl); ReadU32Field(g, "MaxLevel", maxLvl);
         s_lastGrantedXp = (int)granted;
+        GlitchSearch::NoteXpGrant((int)granted, (int)oldLvl, (int)newLvl);
         FieldInfo* fu = il2cpp_class_get_field_from_name((Il2CppClass*)g->klass, "LevelledUp");
         if (fu != nullptr) { uint8_t b = 0; il2cpp_field_get_value(g, fu, &b); up = b; }
         uint32_t sl = 0, sx = 0, sn = 0;
@@ -1558,6 +1560,7 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
         StatsWatch();
         AutoStartFarmTick();
         Shields::Update();
+        GlitchSearch::Update();
         if (State.unlockAllAchievements) {
             Achievements::UnlockAll();
             State.unlockAllAchievements = false;
@@ -4765,7 +4768,11 @@ void dInnerNetClient_SetEndpoint(InnerNetClient* __this, String* addr, uint16_t 
 
     if (!State.PanicMode) {
         try {
-            if (State.UseCustomServer && !State.CustomServerIp.empty()) {
+            if (State.ServerOverrideActive && !State.ServerOverrideIp.empty()) {
+                addr = convert_to_string(TrimServerText(State.ServerOverrideIp));   // Glitch Lobby Search / Create button: runtime only
+                port = State.ServerOverridePort;
+            }
+            else if (State.UseCustomServer && !State.CustomServerIp.empty()) {
                 addr = convert_to_string(TrimServerText(State.CustomServerIp));
                 port = State.CustomServerPort;
             }
