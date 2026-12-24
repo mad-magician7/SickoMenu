@@ -8,6 +8,7 @@
 #include <future>
 #include <_hooks.h>
 #include "noclip_hijack.h"
+#include "shields.h"
 #include <unordered_map>
 
 namespace PlayersTab {
@@ -729,12 +730,43 @@ namespace PlayersTab {
                     }
 
                     // outside the "not just yourself" block below on purpose, so the host can revive themselves too
-                    if (IsHost() && IsInGame() && AnimatedButton("Revive Player")) {
+                    if (IsHost() && IsInGame()) {
+                        if (AnimatedButton("Revive Player")) {
+                            for (auto p : selectedPlayers) {
+                                if (!p.has_value()) continue;
+                                auto pc = p.validate().get_PlayerControl();
+                                auto pd = GetPlayerData(pc);
+                                if (pd != nullptr && pd->fields.IsDead) State.rpcQueue.push(new RpcHijackRevive(pc));
+                            }
+                        }
+
+                        // Freeze Player / Unfreeze Player (the player's speed is set to almost nothing for that client only). The label follows
+                        // what is selected: Unfreeze when every selected player (the host never counts) is frozen, also the ones the Shields
+                        // Freeze Farmers automation froze while farming. Letting one of those go keeps him free for the rest of the round.
+                        int freezable = 0, frozenCount = 0;
                         for (auto p : selectedPlayers) {
                             if (!p.has_value()) continue;
-                            auto pc = p.validate().get_PlayerControl();
-                            auto pd = GetPlayerData(pc);
-                            if (pd != nullptr && pd->fields.IsDead) State.rpcQueue.push(new RpcHijackRevive(pc));
+                            auto validP = p.validate();
+                            if (validP.is_LocalPlayer()) continue;
+                            auto pc = validP.get_PlayerControl();
+                            if (pc == nullptr) continue;
+                            freezable++;
+                            if (Shields::IsFrozen(pc->fields.PlayerId)) frozenCount++;
+                        }
+                        if (freezable > 0) {
+                            ImGui::SameLine();
+                            const bool unfreeze = frozenCount == freezable;
+                            if (AnimatedButton(unfreeze ? (freezable > 1 ? "Unfreeze Players" : "Unfreeze Player") : (freezable > 1 ? "Freeze Players" : "Freeze Player"))) {
+                                for (auto p : selectedPlayers) {
+                                    if (!p.has_value()) continue;
+                                    auto validP = p.validate();
+                                    if (validP.is_LocalPlayer()) continue;
+                                    auto pc = validP.get_PlayerControl();
+                                    if (pc == nullptr) continue;
+                                    if (unfreeze) Shields::UnfreezePlayer(pc);
+                                    else if (!Shields::IsFrozen(pc->fields.PlayerId)) Shields::FreezePlayer(pc);   // only the ones who are not frozen yet
+                                }
+                            }
                         }
                     }
 

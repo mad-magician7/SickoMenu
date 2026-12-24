@@ -995,33 +995,40 @@ namespace GameTab {
                 // Glitch Lobby Search: keeps creating lobbies (Lobbies Per Server on each server of the rotation list, then the next server), ends a
                 // game in each and reads the saved level AFTER it: level 1 = glitched lobby (saved), the real level back = normal lobby (left).
                 auto tip = [](const char* text) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text); };
+                // for the bars you type in: the hover text sits on the label text next to the bar, not on the bar
+                auto tipLabel = [](const char* label, const char* text) {
+                    ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(label);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+                    };
                 ToggleButton("Glitch Lobby Search", &State.GlitchLobbySearch);
                 if (!GlitchSearch::StatusLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::StatusLine().c_str());
                 if (!GlitchSearch::TotalsLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::TotalsLine().c_str());
-                if (ImGui::CollapsingHeader("Glitch Lobby Search: settings and servers")) {
+                if (ImGui::CollapsingHeader("Glitch Lobby Search", ImGuiTreeNodeFlags_DefaultOpen)) {
                     ImGui::Indent(8 * State.dpiScale);
                     const float dpi = State.dpiScale;
                     ImGui::Text("Timing");
                     ImGui::Dummy(ImVec2(0, 3) * dpi);
                     ImGui::SetNextItemWidth(55 * dpi);
-                    if (ImGui::InputFloat("Game Time##glitchsearch", &State.GlitchSearchGameSeconds, 0.f, 0.f, "%.1f")) State.GlitchSearchGameSeconds = (std::clamp)(State.GlitchSearchGameSeconds, 1.f, 60.f);
+                    if (ImGui::InputFloat("##glitchGameTime", &State.GlitchSearchGameSeconds, 0.f, 0.f, "%.1f")) State.GlitchSearchGameSeconds = (std::clamp)(State.GlitchSearchGameSeconds, 1.f, 60.f);
                     if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                    tip("Seconds the test game runs before it is ended.");
+                    tipLabel("Game Time", "Seconds the test game runs before it is ended.");
                     ImGui::SameLine(0, 14 * dpi);
                     ImGui::SetNextItemWidth(55 * dpi);
-                    if (ImGui::InputFloat("Check Delay##glitchsearch", &State.GlitchSearchCheckDelay, 0.f, 0.f, "%.1f")) State.GlitchSearchCheckDelay = (std::clamp)(State.GlitchSearchCheckDelay, 0.5f, 30.f);
+                    if (ImGui::InputFloat("##glitchCheckDelay", &State.GlitchSearchCheckDelay, 0.f, 0.f, "%.1f")) State.GlitchSearchCheckDelay = (std::clamp)(State.GlitchSearchCheckDelay, 0.5f, 30.f);
                     if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                    tip("Seconds after the server's XP result before the level is read.");
+                    tipLabel("Check Delay", "Seconds after the server's XP result before the level is read.");
                     ImGui::SameLine(0, 14 * dpi);
                     ImGui::SetNextItemWidth(55 * dpi);
-                    if (ImGui::InputFloat("Lobby Gap##glitchsearch", &State.GlitchSearchLobbyGap, 0.f, 0.f, "%.1f")) State.GlitchSearchLobbyGap = (std::clamp)(State.GlitchSearchLobbyGap, 1.f, 120.f);
+                    if (ImGui::InputFloat("##glitchLobbyGap", &State.GlitchSearchLobbyGap, 0.f, 0.f, "%.1f")) State.GlitchSearchLobbyGap = (std::clamp)(State.GlitchSearchLobbyGap, 1.f, 120.f);
                     if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                    tip("Seconds between leaving a lobby and creating the next one. Too short and the server may refuse you.");
+                    tipLabel("Lobby Gap", "Seconds between leaving a lobby and creating the next one. Too short and the server may refuse you.");
 
                     ImGui::SetNextItemWidth(55 * dpi);
-                    if (ImGui::InputInt("Lobbies Per Server##glitchsearch", &State.GlitchSearchLobbiesPerServer, 0, 0)) State.GlitchSearchLobbiesPerServer = (std::clamp)(State.GlitchSearchLobbiesPerServer, 1, 1000);
+                    if (ImGui::InputInt("##glitchLobbiesPerServer", &State.GlitchSearchLobbiesPerServer, 0, 0)) State.GlitchSearchLobbiesPerServer = (std::clamp)(State.GlitchSearchLobbiesPerServer, 1, 1000);
                     if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                    tip("Lobbies made in one region before the next region is used.");
+                    tipLabel("Lobbies Per Server", "Lobbies made in one region before the next region is used.");
 
                     if (ToggleButton("Stop When Found", &State.GlitchSearchStopOnFind)) State.Save();
                     tip("Off: a glitched lobby is saved and the search goes on. On: the search stops and you stay in that lobby.");
@@ -1093,42 +1100,6 @@ namespace GameTab {
                             gsCode[0] = '\0'; gsIp[0] = '\0'; gsPort = 22023;
                             State.Save();
                         }
-                        if (AnimatedButton("Paste IP:Port To Custom Server")) {
-                            std::string ip; int port = 0;
-                            const char* clip = ImGui::GetClipboardText();
-                            std::vector<std::string> tokens;
-                            if (clip != nullptr) {
-                                std::string cur;
-                                for (const char* c = clip; ; c++) {
-                                    if (*c == '\0' || *c == ' ' || *c == '\t' || *c == '\r' || *c == '\n' || *c == ',' || *c == ';') {
-                                        if (!cur.empty()) tokens.push_back(cur);
-                                        cur.clear();
-                                        if (*c == '\0') break;
-                                    }
-                                    else cur += *c;
-                                }
-                            }
-                            for (size_t k = 0; k < tokens.size() && port == 0; k++) {
-                                const size_t colon = tokens[k].rfind(':');
-                                if (colon != std::string::npos && colon > 0 && colon + 1 < tokens[k].size()) {
-                                    const int p = atoi(tokens[k].c_str() + colon + 1);
-                                    if (p >= 1 && p <= 65535) { ip = tokens[k].substr(0, colon); port = p; }
-                                }
-                                else if (k + 1 < tokens.size() && tokens[k].find('.') != std::string::npos) {
-                                    const int p = atoi(tokens[k + 1].c_str());
-                                    if (p >= 1 && p <= 65535) { ip = tokens[k]; port = p; }
-                                }
-                            }
-                            if (!ip.empty() && port > 0) {
-                                State.CustomServerIp = ip;
-                                State.CustomServerPort = (uint16_t)port;
-                                State.UseCustomServer = true;
-                                State.Save();
-                                Toasts::AddToast("Custom Server", std::format("Set to {}:{}", ip, port));
-                            }
-                            else Toasts::AddToast("Custom Server", "The clipboard has no IP:port");
-                        }
-                        tip("Puts the IP and port from your clipboard into the Custom Server Settings (Settings tab) and turns them on.");
 
                         const float base = ImGui::GetCursorPosX();
                         const float colIp = base + 60 * dpi, colCreate = base + 255 * dpi, colCopy = base + 327 * dpi, colRemove = base + 389 * dpi;
@@ -1146,7 +1117,6 @@ namespace GameTab {
                             ImGui::Text("%s:%u", srv.Ip.c_str(), (unsigned)srv.Port);
                             ImGui::SameLine(colCreate);
                             if (AnimatedButton("Create") && !State.GlitchLobbySearch) GlitchSearch::CreateOn(srv.Ip, srv.Port);
-                            tip("Creates a lobby on this IP and port.");
                             ImGui::SameLine(colCopy);
                             if (AnimatedButton("Copy")) ImGui::SetClipboardText(std::format("{}:{}", srv.Ip, srv.Port).c_str());
                             ImGui::SameLine(colRemove);

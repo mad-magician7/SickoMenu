@@ -4520,6 +4520,7 @@ void dInnerNetClient_DisconnectInternal(InnerNetClient* __this, DisconnectReason
         State.LastDisconnectReason = reason;
         StatsSnapshot(std::format("disconnect hook reason={}", (int)reason));
         NoteFarmDisconnect(reason);
+        Shields::OnDisconnected((int)reason);
         // IsInGame() || IsInLobby()
         if (__this->fields.GameState == InnerNetClient_GameStates__Enum::Started
             || __this->fields.GameState == InnerNetClient_GameStates__Enum::Joined
@@ -4545,6 +4546,7 @@ void dInnerNetClient_EnqueueDisconnect(InnerNetClient* __this, DisconnectReasons
         State.LastDisconnectReason = reason;
         StatsSnapshot(std::format("disconnect hook reason={}", (int)reason));
         NoteFarmDisconnect(reason);
+        Shields::OnDisconnected((int)reason);
         State.FollowerCam = nullptr;
         onGameEnd(); //removed antiban cuz it glitches the game
     }

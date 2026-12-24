@@ -20,6 +20,12 @@
 //                 wait a timed end has (3+ players; with fewer the round is timed). Shields lets that meeting through (it blocks meetings otherwise, and a meeting is also dropped when
 //                 the impostors are as many as the crewmates). If no meeting opens or the game does not end afterwards, the round is ended
 //                 with the normal end (host impostor, impostors win - the same end farm rounds use) after 30 seconds. Drain By Timer skips the meeting: the round just lasts the Drain Length (host tab, 30 seconds at least) after the game has loaded and is ended with that normal end. A drain round never sends the hide and seek end any more: after the game had loaded the server disconnected the host with the reason Hacking for it. The host waits for everybody to rejoin and repeats.
+//   Meeting drain round (Drain By Meeting): the impostor is a random player who holds XP, the host stays a crewmate. 5 seconds after the game has loaded
+//                 the HOST kills a random crewmate himself (his own player, the same call as the Players tab "Kill" button: a kill sent in the name of
+//                 another player is what the server disconnected the host for, reason 10 "Hacking"), a random player (never the host) reports the body, and
+//                 the meeting runs on the game's own Discussion / Voting Time. Meetings Per Drain Round says how many meetings the round has: in all but the
+//                 last one everybody skips and a random player calls the next one (an emergency meeting, after its cooldown); in the last one everybody votes
+//                 for the impostor. The game is ended once every screen is over, never before the 30 seconds the server pays XP for. Needs 4 players alive.
 //   Waiting (alone in the lobby, or for a drained player who does not come back, a hold, a rejoin wait) - when the lobby timer
 //                 (Show Lobby Timer) is down to 1:30 (counting the length of the last round off it) and no round is about to start, a quick game is played and ended right away so the lobby
 //                 stays open: friends can join hours later. The timer starts again at 10:00 afterwards. The quick game judges nobody and
@@ -31,7 +37,10 @@
 //   Kills: a farm round impostor who kills (the shield failed) farms on another crewmate when there is one for every impostor; if not (nobody left to farm on) they stop counting as a farmer (nothing is sent for them, they are not ghosted). If that happened less than 120 seconds after the game loaded they
 //                 got no XP: they wait for a turn again. When every impostor that is left has killed the round is ended; if all of them killed in
 //                 under 120 seconds it gave nobody XP (nobody's XP is checked after it).
-//   Partners: a lobby of 9 or more players waits for two partners (3 impostors) instead of one.
+//   Partners: a lobby of 5-8 players never farms with a lone impostor, a lobby of 9 or more needs three players waiting for a turn: while somebody holds XP
+//                 the round that would be too small is a drain round first, so a drained player comes back and they farm together (also in the first pass). The
+//                 host never waits for more players to JOIN for that: the round starts with the lobby as it is, with as many impostors as fit (half the lobby,
+//                 at most Max Impostors: 2 in a lobby of 4, 3 in 6, 4 in 8), and with nobody left to drain the players who are there are farmed as they are.
 //   Leavers: nobody is taken out of the list while a game runs (that could hitch the farm); a player who is not in the lobby when the next round starts (they did not come back after the last one) is taken out of
 //                 the list once everybody is back in the lobby. They show up as a new player if they join again.
 //   Short rounds: a round (not a meeting drain round) that is ended less than 30 seconds after the game loaded (a farm round: or less than
@@ -114,8 +123,20 @@ namespace Shields {
 
     // Called by the AmongUsClient.OnPlayerLeft hook (host, in a game): the player counts as gone at once and their Give Kill Immunity slot goes to another crewmate.
     void OnPlayerLeft(uint8_t playerId);
+    // Called by the MeetingHud.CastVote hook (host): in a meeting drain round every vote players cast on their own is rewritten: -1 = leave it,
+    // otherwise the id it goes to (253 = skip in all meetings but the last, the impostor in the last one).
+    int RedirectVote(uint8_t voterId, uint8_t suspectId);
+
+    // Players tab, host only: Freeze Player / Unfreeze Player. The player's speed is set to almost nothing for that client only (Hydra's "Freeze Player").
+    // IsFrozen is also true for the players the Freeze Farmers automation has frozen; letting one go by hand keeps him free for the rest of the round.
+    bool IsFrozen(uint8_t playerId);
+    void FreezePlayer(PlayerControl* pc);
+    void UnfreezePlayer(PlayerControl* pc);
+
     // Called at every game end with what the server paid the host (-1 = unknown). A meeting drain round that paid 0 XP does not count: nobody is judged for it.
     void OnXpGrant(int grantedXp);
+    // Called by the disconnect hooks (any thread, no lock). Logs after which step of a meeting drain round the host was disconnected.
+    void OnDisconnected(int reason);
 
     // Called by the EndGameManager.ShowButtons hook (the end screen is up with its buttons, host only): "next game" is pressed End Screen Time
     // seconds later (the XP / level screen stays up that long), straight away when that is 0.

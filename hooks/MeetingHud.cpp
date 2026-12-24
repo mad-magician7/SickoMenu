@@ -5,6 +5,7 @@
 #include "console.hpp"
 #include "game.h"
 #include "logger.h"
+#include "shields.h"
 #include <chrono>
 
 static app::Type* voteSpreaderType = nullptr;
@@ -546,7 +547,7 @@ void dMeetingHud_CheckForEndVoting(MeetingHud* __this, MethodInfo* method) {
             playerState->fields._VotedForId_k__BackingField.Value = State.VoteOffPlayerId;
         }
     }
-    
+
     if (State.GodMode) {
         for (auto playerState : playerStates) {
             if (GetPlayerDataById(playerState->fields._PlayerId_k__BackingField.Value)->fields.IsDead) {
@@ -570,6 +571,15 @@ bool dLogicOptionsNormal_GetAnonymousVotes(LogicOptionsNormal* __this, MethodInf
 
 void dMeetingHud_CastVote(MeetingHud* __this, PlayerId playerId, PlayerId suspectIdx, MethodInfo* method) {
     Log.HookDebug("Hook dMeetingHud_CastVote executed", false);
+    if (!State.PanicMode && IsHost()) {
+        // Shields meeting drain round: players vote on their own, every vote becomes a skip (or, in the last meeting, a vote for the impostor)
+        const int redirected = Shields::RedirectVote(playerId.Value, suspectIdx.Value);
+        if (redirected >= 0) {
+            suspectIdx = (PlayerId)redirected;
+            MeetingHud_CastVote(__this, playerId, suspectIdx, method);
+            return;
+        }
+    }
     if (!State.PanicMode && IsHost() && !State.VoteImmunePlayers.empty()) {
         if (std::find(State.VoteImmunePlayers.begin(), State.VoteImmunePlayers.end(), suspectIdx.Value) != State.VoteImmunePlayers.end()) {
             auto it = State.VoteRedirectTargets.find(suspectIdx.Value);
@@ -605,7 +615,7 @@ bool dMeetingHud_Select(MeetingHud* __this, int32_t suspectStateIdx, MethodInfo*
     if (State.PanicMode || !State.NoVoteRestrictions) {
         return MeetingHud_Select(__this, suspectStateIdx, method);
     }
-    
+
     // in freeplay, the discussion time is locked to 15 seconds
     int discussionTime = (State.CurrentScene == "Tutorial") ? 15 :
         GameOptions().GetInt(Int32OptionNames__Enum::DiscussionTime, 15);
@@ -616,7 +626,7 @@ bool dMeetingHud_Select(MeetingHud* __this, int32_t suspectStateIdx, MethodInfo*
 
     // run the necessary button clearing
     MeetingHud_Select(__this, suspectStateIdx, method);
-    
+
     if (prevDiscussionTimer < discussionTime) __this->fields.discussionTimer = prevDiscussionTimer;
     return true;
 }
@@ -633,7 +643,7 @@ void dMeetingHud_Confirm(MeetingHud* __this, uint8_t suspectStateIdx, MethodInfo
         MeetingHud_CmdCastVote(__this, (*Game::pLocalPlayer)->fields.PlayerId, suspectStateIdx, NULL);
         return;
     }
-    
+
     MeetingHud_Confirm(__this, suspectStateIdx, method);
 }
 
@@ -694,7 +704,7 @@ void dPlayerVoteArea_JudgeOverruleVote(PlayerVoteArea* __this, MethodInfo* metho
     auto role = GetPlayerData(*Game::pLocalPlayer)->fields.Role;
     if (role == NULL || (JudgeRole*)role == NULL ||
         (RoleBehaviour_get_CommsSabotaged(role, NULL) &&
-        (State.PanicMode || !State.RolesBypassCommsSabotage) )) {
+            (State.PanicMode || !State.RolesBypassCommsSabotage))) {
         return;
     }
 

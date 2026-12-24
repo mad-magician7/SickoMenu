@@ -185,6 +185,10 @@ namespace AboutTab {
                 OpenLink("https://github.com/ZamTDS");
             }
 
+            BoldText("Features by", ContributorCol);
+            ImGui::TextColored(ContributorCol, "Harvey");
+            ImGui::TextWrapped("Dark Menu, Breaking Shields Automation, Kick Host, Glitch Lobby Search and more");
+
             BoldText("Some people who contributed to AUM", AumCol);
             if (ColoredButton(AumCol, "KulaGGin")) {
                 OpenLink("https://github.com/KulaGGin");

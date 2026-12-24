@@ -56,7 +56,9 @@ namespace Shields {
         constexpr int kMeetingMinPlayers = 4;       // lobby size (host included) from which a drain round ends with meetings and the game ends by itself (the impostor, one crewmate who is killed and at least two more, so the kill does not end the game)
         constexpr float kMinDrainSeconds = 30.f;      // a timed drain round lasts the Drain Length (host tab) after the game has loaded, never less than this (30s is the least the server pays XP for)
         constexpr float kMeetingDelay = 1.f;          // (not used any more, the kill delay below replaces it)
-        constexpr float kKillDelay = 2.f;             // a meeting drain round: the random kill goes out this long after the game has loaded
+        constexpr float kKillDelay = 5.f;             // a meeting drain round: the host's random kill goes out this long after the game has loaded (the intro is over, everybody is walking around)
+        constexpr float kKillCheckWait = 3.f;         // after the kill the victim has this long to show up dead; if not, no body is reported (a report for a living player is not valid)
+        constexpr float kEmergencyMargin = 1.5f;      // the emergency button cooldown (game setting) is waited out plus this before the next meeting is called
         constexpr float kReportAfterKill = 1.5f;      // ... and the body is reported this long after the kill
         constexpr float kBetweenMeetings = 3.f;       // after a meeting has closed (and its exile screen is over) the next one is called this long later
         constexpr float kMinFarmSeconds = 30.f;       // a farm round that ends sooner gave nobody any XP: its impostors wait for a turn again
@@ -106,6 +108,7 @@ namespace Shields {
             float PresentFor = 0.f;
             float AbsentFor = 0.f;
             float FirstSeenAt = 0.f;    // when this player was first seen in this lobby (a player who is new only counts against the lobby capacity)
+            int PlayerId = -1;          // their player id while they are in a running game (-1 in the lobby): ties them to the game's "player left" report
 
             // level tracking
             int Level = 0;              // displayed level (PlayerLevel + 1) at the last check, 0 = no baseline yet
@@ -240,6 +243,8 @@ namespace Shields {
         bool s_meetingRound = false;             // this drain round ends with a meeting: the host is the impostor, he calls it and votes himself out
         std::atomic<bool> s_allowEnd{ false };       // read by the RpcEndGame hook (no lock): the game may end by itself (meeting round, minimum length reached)
         std::atomic<bool> s_allowMeeting{ false };   // read by the PlayerControl hooks (no lock): meetings are allowed during that round
+        std::atomic<int> s_voteMode{ 0 };            // read by the MeetingHud.CastVote hook (no lock): 0 = votes are left alone, 1 = every vote becomes a skip, 2 = every vote goes to s_voteTarget
+        std::atomic<int> s_voteTarget{ -1 };         // the player id of the impostor (the target of every vote in the last meeting of a meeting drain round)
         int s_meetingCalls = 0;
         std::string s_meetingImpKey;             // the impostor of the next meeting drain round (a random player who holds XP), kept until the round is over
         std::string s_roundMeetingImp;           // ... of the one that is running
@@ -250,6 +255,29 @@ namespace Shields {
         int s_killStage = 0;                     // 0 = waiting to kill, 1 = the kill went out, 2 = done (the body is reported)
         float s_killAt = -1.f;
         std::string s_victimKey;
+        std::string s_reporterKey;               // who calls the meeting that is being opened (kept for the retry, so one player does not burn two emergency meetings)
+        std::vector<uint8_t> s_reportersUsed;    // player ids who already called a meeting in this round
+
+        // The last thing the host sent in a meeting drain round (atomics: the disconnect hook reads them without the lock). When the server
+        // disconnects the host the log says after which step it happened.
+        enum DrainStep : int { kStepNone = 0, kStepStart, kStepKill, kStepBodyReport, kStepEmergency, kStepMeetingUp, kStepVotes, kStepEnding };
+        std::atomic<int> s_stepId{ 0 };
+        std::atomic<float> s_stepAt{ 0.f };
+        // Set when the server disconnected the host (reason 10, Hacking) right after the scripted kill / body report: from then on a meeting
+        // drain round does not kill, its first meeting is an emergency meeting. Not cleared by a new lobby or a new cycle.
+        std::atomic<bool> s_skipScriptedKill{ false };
+        const char* StepName(int id) {
+            switch (id) {
+            case kStepStart: return "the round started, waiting for the game to load / the kill";
+            case kStepKill: return "the scripted kill was sent";
+            case kStepBodyReport: return "the body report was sent";
+            case kStepEmergency: return "an emergency meeting was called";
+            case kStepMeetingUp: return "a meeting was up (waiting for the votes)";
+            case kStepVotes: return "the votes were sent";
+            case kStepEnding: return "the end of the round was sent";
+            default: return "none";
+            }
+        }
         std::mt19937& Rng() { static std::mt19937 rng{ std::random_device{}() }; return rng; }
         float s_meetingCalledAt = 0.f;
         float s_meetingSeenAt = -1.f;            // when the meeting screen showed up
@@ -632,6 +660,13 @@ namespace Shields {
         constexpr float kTpHold = 0.45f;     // a new player (a replacement for one who died / left) is protected first, teleported this much later
         std::vector<ProtSlot> s_protSlots;      // the slot a protected player belongs to (stays when other entries come and go)
         bool s_freezeFailLogged = false;
+        // Freeze Player / Unfreeze Player (Players tab): players frozen by hand, and the players the host let go by hand while the automation had
+        // them frozen (it leaves them alone for the rest of the round).
+        struct ManualFreeze { uint8_t Id = 0; int32_t ClientId = -1; float SentAt = 0.f; bool Sent = false; };
+        struct FreezeRequest { uint8_t Id; int32_t ClientId; bool Freeze; };
+        std::vector<ManualFreeze> s_manual;
+        std::vector<FreezeRequest> s_freezeReqs;     // asked for by the Players tab (another thread): done in Update
+        std::vector<uint8_t> s_freezeIgnore;
 
         // The vent of a slot. All four are close together so the whole farm can be watched on one screen (free cam / zoom), and far enough
         // from each other that an impostor only reaches the crewmate in its own vent. Skeld: Upper Reactor, Lower Reactor, Lower Engine,
@@ -831,6 +866,7 @@ namespace Shields {
             s_frozen.clear();
             s_protSlots.clear();
             s_tpPending.clear();
+            s_freezeIgnore.clear();
         }
 
         // Venting is off while Shields runs a game: an impostor who vents leaves the farm (State.DisableVents boots impostors out of vents).
@@ -1009,8 +1045,9 @@ namespace Shields {
                 for (const auto& p : snap) {
                     if (p.isHost || p.key != s_roundImps[i]) continue;
                     if (p.pd->fields.IsDead || KeyIn(s_killedImps, p.key)) break;
-                    want.push_back({ &p, (int)i });
                     slotActive[i] = true;
+                    if (IdIn(s_freezeIgnore, p.pc->fields.PlayerId)) break;   // let go by hand: he keeps his slot but is not teleported / frozen
+                    want.push_back({ &p, (int)i });
                     break;
                 }
             }
@@ -1021,7 +1058,7 @@ namespace Shields {
                 const Live* lp = nullptr;
                 for (const auto& p : snap)
                     if (p.pc->fields.PlayerId == id && !p.pd->fields.IsDead) { lp = &p; break; }
-                if (lp == nullptr) continue;
+                if (lp == nullptr || IdIn(s_freezeIgnore, id)) continue;   // (a player let go by hand stays free)
                 int slot = -1;
                 for (const auto& e : s_protSlots) if (e.Id == id) slot = e.Slot;
                 if (slot >= 0 && !slotActive[slot]) {
@@ -1135,6 +1172,7 @@ namespace Shields {
             for (const auto& p : snap) {
                 if (p.isHost || p.clientId < 0 || p.pd->fields.IsDead || p.pd->fields.Disconnected) continue;
                 const uint8_t id = p.pc->fields.PlayerId;
+                if (IdIn(s_freezeIgnore, id)) continue;   // let go by hand
                 FrozenPlayer* f = nullptr;
                 for (auto& e : s_frozen) if (e.Id == id) { f = &e; break; }
                 if (f == nullptr) {
@@ -1153,6 +1191,66 @@ namespace Shields {
                 f->SentAt = now;
                 s_earlyAt = now;
                 return;   // one packet per call
+            }
+        }
+
+        // ---------------------------------------------------------------- Freeze Player / Unfreeze Player (Players tab)
+        // The requests come from the GUI thread (FreezePlayer / UnfreezePlayer below) and are done here, on the game's thread, every frame
+        // (whether Shields is selected or not). A manual freeze is sent again now and then like the automation's and ends when the player is
+        // let go, leaves, or the game is over (every player gets a new connection after a round).
+        PlayerControl* FindLivePlayer(uint8_t id, int32_t clientId) {
+            for (auto pc : GetAllPlayerControl()) {
+                if (pc == nullptr || pc->fields.PlayerId != id) continue;
+                auto pd = GetPlayerData(pc);
+                if (pd == nullptr || pd->fields.Disconnected || pd->fields.ClientId != clientId) continue;
+                return pc;
+            }
+            return nullptr;
+        }
+
+        void ManualFreezeTick(float now) {
+            if (s_manual.empty() && s_freezeReqs.empty()) return;
+            if (!IsHost() || (!IsInGame() && !IsInLobby()) || *Game::pLocalPlayer == nullptr) {
+                s_manual.clear();
+                s_freezeReqs.clear();
+                return;
+            }
+            std::vector<FreezeRequest> reqs;
+            reqs.swap(s_freezeReqs);
+            for (const auto& r : reqs) {
+                PlayerControl* pc = FindLivePlayer(r.Id, r.ClientId);
+                if (pc == nullptr || pc == *Game::pLocalPlayer) continue;   // the host is never frozen
+                s_manual.erase(std::remove_if(s_manual.begin(), s_manual.end(), [&](const ManualFreeze& m) { return m.Id == r.Id; }), s_manual.end());
+                if (r.Freeze) {
+                    s_freezeIgnore.erase(std::remove(s_freezeIgnore.begin(), s_freezeIgnore.end(), r.Id), s_freezeIgnore.end());
+                    ManualFreeze m;
+                    m.Id = r.Id;
+                    m.ClientId = r.ClientId;
+                    m.Sent = SendOptionsTo(r.ClientId, true);
+                    m.SentAt = m.Sent ? now : now - kFreezeRefresh + 1.f;   // a packet that could not go out is tried again in a second
+                    s_manual.push_back(m);
+                    LOG_DEBUG(std::format("Shields: player {} frozen by hand", (int)r.Id));
+                }
+                else {
+                    // let go: whoever froze him (by hand or the automation), the normal options go out and the automation leaves him alone
+                    SendOptionsTo(r.ClientId, false);
+                    bool byAutomation = false;
+                    for (auto it = s_frozen.begin(); it != s_frozen.end();) {
+                        if (it->Id == r.Id) { byAutomation = true; it = s_frozen.erase(it); }
+                        else ++it;
+                    }
+                    s_tpPending.erase(std::remove_if(s_tpPending.begin(), s_tpPending.end(), [&](const std::pair<uint8_t, float>& e) { return e.first == r.Id; }), s_tpPending.end());
+                    if (byAutomation && !IdIn(s_freezeIgnore, r.Id)) s_freezeIgnore.push_back(r.Id);
+                    LOG_DEBUG(std::format("Shields: player {} let go by hand", (int)r.Id));
+                }
+            }
+            for (auto it = s_manual.begin(); it != s_manual.end();) {
+                if (FindLivePlayer(it->Id, it->ClientId) == nullptr) { it = s_manual.erase(it); continue; }   // left / new connection
+                if (now - it->SentAt >= kFreezeRefresh) {
+                    it->Sent = SendOptionsTo(it->ClientId, true) || it->Sent;
+                    it->SentAt = now;
+                }
+                ++it;
             }
         }
 
@@ -1190,6 +1288,7 @@ namespace Shields {
             s_endSent = false;
             s_meetingRound = false;
             s_allowMeeting.store(false);
+            s_voteMode.store(0);
             s_allowEnd.store(false);
             s_lastRoundFarm = false;
             s_rosterPending = false;
@@ -1275,12 +1374,30 @@ namespace Shields {
             }
         }
 
+        // Somebody the game reported as left (AmongUsClient.OnPlayerLeft) is taken out of the list kGameLeaveRemove seconds after they went (they show up
+        // as a new player if they join again). Only players who were in THIS game (PlayerId is set), so somebody who is just slow to load is never touched.
+        // s_roundImps is kept as it is: the Give Kill Immunity slots are positions in that list.
+        constexpr float kGameLeaveRemove = 1.5f;
+        void RemoveGameLeavers() {
+            if (s_leftIds.empty()) return;
+            for (size_t i = 0; i < s_players.size();) {
+                const Tracked& t = s_players[i];
+                if (!t.Present && t.PlayerId >= 0 && t.AbsentFor >= kGameLeaveRemove && IdIn(s_leftIds, (uint8_t)t.PlayerId)) {
+                    LOG_DEBUG(std::format("Shields: {} left the game - taken out of the list", t.Name));
+                    const auto imps = s_roundImps;
+                    EraseTracked(i);
+                    s_roundImps = imps;
+                }
+                else i++;
+            }
+        }
+
         // Keeps the tracked list in step with who is connected right now. Returns true when somebody joined, left or reconnected.
         // A farmed player only counts as "left" when they were settled in this lobby and then vanished from it. Never during a
         // round (players load in slowly, the map spawns them one by one) and never while coming back after a round.
         bool SyncTracked(const std::vector<Live>& snap, float dt, bool inLobby) {
             bool changed = false;
-            for (auto& t : s_players) t.SeenNow = false;
+            for (auto& t : s_players) { t.SeenNow = false; if (inLobby) t.PlayerId = -1; }
 
             for (const auto& p : snap) {
                 if (p.isHost) continue;
@@ -1317,6 +1434,7 @@ namespace Shields {
                 t->PresentFor += dt;
                 t->AbsentFor = 0.f;
                 t->SeenNow = true;
+                t->PlayerId = inLobby ? -1 : (int)p.pc->fields.PlayerId;
                 if (inLobby && t->PresentFor >= kLevelSettle) t->SeenInLobby = true;
             }
 
@@ -1345,6 +1463,7 @@ namespace Shields {
                 if (dup) s_players.erase(s_players.begin() + (std::ptrdiff_t)i);
                 else i++;
             }
+            if (!inLobby) RemoveGameLeavers();
             return changed;
         }
 
@@ -1503,8 +1622,10 @@ namespace Shields {
             s_inRound = false;
             s_endSent = false;
             s_meetingRound = false;
+            s_stepId.store((int)kStepNone);
             s_meetingImpKey.clear();   // the next meeting drain round gets a new random impostor
             s_allowMeeting.store(false);
+            s_voteMode.store(0);
             s_allowEnd.store(false);
             s_lastChangeAt = now;
             s_wantStart = false;
@@ -1793,13 +1914,15 @@ namespace Shields {
                     return;
                 }
 
-                // After the first pass (everybody had a turn) somebody is waiting for a turn alone while others still hold XP: drain
-                // first, so one more player drains and the two farm together (a lone impostor in a big lobby has no teammate to
-                // be shielded with). During the first pass the players left over (the last group) are farmed right away, a 4 player
-                // lobby is 2 impostors, then 1.
-                if (s_drainStarted && pendingCount < groupMin && drainCount > 0 && queuedCount == 0) {
+                // Never a lone impostor in a lobby of 5 or more (it would take too long: a lobby of 5-8 needs two players waiting for a
+                // turn, 9 or more three), whether that is the first pass or later: while somebody holds XP the round that would be too small
+                // is a drain round first, so a drained player comes back and they farm together. The host does not wait for more players
+                // to JOIN: the round starts with the lobby as it is, the impostors being as many as fit (half the lobby, at most Max
+                // Impostors: 2 in a lobby of 4, 3 in 6, 4 in 8). With nobody to drain the players who are there are farmed as they are.
+                if (pendingCount < groupMin && drainCount > 0 && queuedCount == 0) {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
+                    s_drainStarted = true;
                     LOG_DEBUG(std::format("Shields: {} player(s) waiting for a turn, {} needed - draining first", pendingCount, groupMin));
                     s_status = std::format("Draining first: waiting for {} more player(s) to drain", groupMin - pendingCount);
                     return;
@@ -2008,6 +2131,10 @@ namespace Shields {
             s_killStage = 0;
             s_killAt = -1.f;
             s_victimKey.clear();
+            s_reporterKey.clear();
+            s_reportersUsed.clear();
+            s_stepId.store(s_meetingRound ? (int)kStepStart : (int)kStepNone);
+            s_stepAt.store(now);
             s_ejectSent = false;
             s_lastGrant.store(-1);
             s_quietUntil.store(0.f);
@@ -2072,11 +2199,13 @@ namespace Shields {
             s_endSends++;
             s_endSentAt = now;
             s_phase = Phase::Ending;
+            if (s_meetingRound) { s_stepId.store((int)kStepEnding); s_stepAt.store(now); }
             LOG_DEBUG(std::format("Shields: ending round {} ({:.1f}s after it loaded, end sent {} time(s))", s_round, s_loadedAt >= 0.f ? now - s_loadedAt : 0.f, s_endSends));
         }
 
-        // The meeting drain round (the impostor is a random player who holds XP, see PickMeetingImp). Once the game has loaded the impostor kills
-        // a random crewmate and a random player reports the body. Every meeting runs on the game's own Discussion Time and Voting Time; all
+        // The meeting drain round (the impostor is a random player who holds XP, see PickMeetingImp). Once the game has loaded the HOST kills
+        // a random crewmate himself (his own player, like the Kill button of the Players tab: the first versions made the impostor do the kill with
+        // a murder RPC sent in his name, which the server answered with a Hacking disconnect every time) and a random player reports the body. Every meeting runs on the game's own Discussion Time and Voting Time; all
         // meetings but the last end with everybody skipping their vote and are followed by an emergency meeting called by a random player.
         // The last one (Meetings Per Drain Round) votes the impostor out: the crewmates win by vote and the game ends the normal way, never
         // before the 30 seconds the server pays XP for. When a meeting does not open or the game does not end afterwards, the round ends
@@ -2090,6 +2219,7 @@ namespace Shields {
             auto isAlive = [](const Live& p) { return p.pd != nullptr && !p.pd->fields.IsDead; };
             const Live* imp = findLive(s_roundMeetingImp);
             const bool minOk = (now - s_loadedAt) >= kMinDrainSeconds;
+            if (!State.InMeeting) s_voteMode.store(0);   // the votes of players are only rewritten while a meeting is open
             if (s_endSent) {
                 // the fallback end went out: the same single resend as a timed round
                 if (now - s_endSentAt > kEndRetryAfter) ForceEnd(now, "the game is still running after the end was sent");
@@ -2133,9 +2263,19 @@ namespace Shields {
             }
             const bool lastMeeting = s_meetingsDone + 1 >= s_meetingsPlanned;
             if (State.InMeeting) {
+                {
+                    // Players vote on their own (randomly: the impostor, other players, a skip). Every vote is rewritten the moment the host gets it
+                    // (RedirectVote, called by the MeetingHud.CastVote hook): a skip in every meeting but the last, the impostor in the last one. The
+                    // votes sent below at the end of the voting time are only for those who have not voted by then.
+                    const Live* voteImp = imp;
+                    if (voteImp == nullptr) for (const auto& p : snap) if (p.isHost) voteImp = &p;
+                    s_voteTarget.store(voteImp != nullptr ? (int)voteImp->pc->fields.PlayerId : -1);
+                    s_voteMode.store(lastMeeting && voteImp != nullptr ? 2 : 1);
+                }
                 if (s_meetingSeenAt < 0.f) {
                     s_meetingSeenAt = now;
                     s_votesSent = false;
+                    s_stepId.store((int)kStepMeetingUp); s_stepAt.store(now);
                     LOG_DEBUG(std::format("Shields: meeting {}/{} is up {:.1f}s after the game loaded", s_meetingsDone + 1, s_meetingsPlanned, now - s_loadedAt));
                 }
                 // The meeting runs on the game's own Discussion Time and Voting Time (game settings) first. When the voting time is nearly over
@@ -2175,6 +2315,7 @@ namespace Shields {
                         LOG_DEBUG(std::format("Shields: meeting {}/{} - everybody skips ({} votes), {:.1f}s after it came up", s_meetingsDone + 1, s_meetingsPlanned, votes, now - s_meetingSeenAt));
                     }
                     s_votesSent = true;
+                    s_stepId.store((int)kStepVotes); s_stepAt.store(now);
                 }
                 else {
                     const float left = voteAtTimer - (meetingTimer >= 0.f ? meetingTimer : (now - s_meetingSeenAt));
@@ -2198,47 +2339,103 @@ namespace Shields {
                 s_votesSent = false;
                 s_betweenAt = now;
                 s_meetingCalls = 0;
+                s_reporterKey.clear();
                 LOG_DEBUG(std::format("Shields: meeting {}/{} is over ({:.1f}s after the game loaded)", s_meetingsDone, s_meetingsPlanned, now - s_loadedAt));
                 return;
             }
             // ---- no meeting is up: the kill and the body report first, later meetings are emergency meetings
             if (s_betweenAt >= 0.f) {
-                if (State.InExileUI || now - s_betweenAt < kBetweenMeetings) { s_status = std::format("Meeting {}/{} is over: the next one is called soon", s_meetingsDone, s_meetingsPlanned); return; }
+                // The emergency button has a cooldown (game setting) that starts when gameplay is back after the exile screen. A meeting called
+                // sooner than that is one no real player could have called.
+                const float emCd = (float)(std::max)(0, GameOptions().GetInt(app::Int32OptionNames__Enum::EmergencyCooldown, 15));
+                const float wait = (std::max)(kBetweenMeetings, emCd + kEmergencyMargin);
+                if (State.InExileUI) s_betweenAt = now;   // counted from the moment the exile screen is over
+                if (State.InExileUI || now - s_betweenAt < wait) {
+                    s_status = std::format("Meeting {}/{} is over: the next one is called in {:.0f}s", s_meetingsDone, s_meetingsPlanned, (std::max)(0.f, wait - (now - s_betweenAt)));
+                    return;
+                }
                 s_betweenAt = -1.f;
             }
             if (s_meetingsDone == 0 && s_killStage == 0) {
-                if (now - s_loadedAt < kKillDelay) return;
-                const Live* victim = nullptr;
-                std::vector<const Live*> pool;
-                for (const auto& p : snap) if (isAlive(p) && (imp == nullptr || p.key != imp->key)) pool.push_back(&p);
-                if (!pool.empty()) victim = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(Rng())];
-                if (imp != nullptr && victim != nullptr && isAlive(*imp)) {
-                    State.rpcQueue.push(new RpcMurderPlayer(imp->pc, victim->pc));
-                    s_victimKey = victim->key;
-                    s_killStage = 1;
-                    s_killAt = now;
-                    LOG_DEBUG(std::format("Shields: the impostor ({}) kills {}", imp->name, victim->name));
-                    return;
+                if (s_skipScriptedKill.load()) {
+                    LOG_INFO("Shields: the scripted kill is switched off (the server disconnected the host right after it before) - the first meeting is an emergency meeting");
+                    s_killStage = 2;
                 }
-                LOG_DEBUG("Shields: nobody to kill (no impostor or victim in the game) - the first meeting is an emergency meeting");
-                s_killStage = 2;
+                else {
+                    if (now - s_loadedAt < kKillDelay) {
+                        s_status = std::format("Drain round: the host kills in {:.0f}s", kKillDelay - (now - s_loadedAt));
+                        return;
+                    }
+                    // The victim is a random crewmate who is alive; neither the host (he is the killer) nor the impostor (he is voted out later) is it.
+                    // The kill is the HOST's own: the murder RPC goes out on the host's player, as the Players tab "Kill" button does (it works for a
+                    // host who is a crewmate as well). A kill sent in the name of another player is what the server disconnected the host for.
+                    const Live* host = nullptr;
+                    int alive = 0;
+                    for (const auto& p : snap) { if (p.isHost) host = &p; if (isAlive(p)) alive++; }
+                    std::vector<const Live*> pool;
+                    for (const auto& p : snap) if (!p.isHost && isAlive(p) && (imp == nullptr || p.key != imp->key)) pool.push_back(&p);
+                    const Live* victim = pool.empty() ? nullptr : pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(Rng())];
+                    // alive >= kMeetingMinPlayers: after the kill there are still two crewmates (the host included) for the one impostor, so the game does not want to end by itself
+                    if (host != nullptr && isAlive(*host) && victim != nullptr && alive >= kMeetingMinPlayers) {
+                        State.rpcQueue.push(new RpcMurderPlayer(host->pc, victim->pc));
+                        s_victimKey = victim->key;
+                        s_killStage = 1;
+                        s_killAt = now;
+                        s_stepId.store((int)kStepKill); s_stepAt.store(now);
+                        LOG_DEBUG(std::format("Shields: the host kills {} ({:.1f}s after the game loaded)", victim->name, now - s_loadedAt));
+                        return;
+                    }
+                    LOG_DEBUG("Shields: nobody to kill (too few players alive) - the first meeting is an emergency meeting");
+                    s_killStage = 2;
+                }
             }
             if (s_killStage == 1) {
-                if (now - s_killAt < kReportAfterKill) return;
                 const Live* v = findLive(s_victimKey);
-                LOG_DEBUG(std::format("Shields: {} is {} {:.1f}s after the kill - reporting the body", v != nullptr ? v->name : s_victimKey, v != nullptr && v->pd != nullptr && v->pd->fields.IsDead ? "dead" : "NOT dead", now - s_killAt));
-                s_killStage = 2;
+                const bool dead = v != nullptr && v->pd != nullptr && v->pd->fields.IsDead;
+                if (!dead) {
+                    if (now - s_killAt < kKillCheckWait) return;   // the kill can take a moment to show up
+                    // A body report for a player who is alive is not valid (the game ignores it, and the second attempt would force it): no report, an emergency meeting instead.
+                    LOG_DEBUG(std::format("Shields: {} is NOT dead {:.1f}s after the kill - no body report, the first meeting is an emergency meeting", v != nullptr ? v->name : s_victimKey, now - s_killAt));
+                    s_victimKey.clear();
+                    s_killStage = 2;
+                }
+                else {
+                    if (now - s_killAt < kReportAfterKill) return;
+                    LOG_DEBUG(std::format("Shields: {} is dead {:.1f}s after the kill - reporting the body", v->name, now - s_killAt));
+                    s_killStage = 2;
+                }
             }
-            // The meeting is called by a random player who is alive (the body of the victim for the first one, else an emergency meeting).
+            // The meeting is called by a random living player: the body of the victim for the first one (never reported by the impostor who killed
+            // him), else an emergency meeting by a player who still has an emergency meeting left and has not called one in this round yet.
             if (s_meetingCalls == 0 || (now - s_meetingCalledAt > kMeetingRetryAfter && s_meetingCalls < kMaxMeetingCalls)) {
-                std::vector<const Live*> pool;
-                for (const auto& p : snap) if (isAlive(p)) pool.push_back(&p);
-                PlayerControl* reporter = pool.empty() ? nullptr : pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(Rng())]->pc;
-                const Live* v = (s_meetingsDone == 0) ? findLive(s_victimKey) : nullptr;
-                State.rpcQueue.push(new ShieldsCallMeeting(s_meetingCalls + 1, reporter, v != nullptr ? v->pc : nullptr));
+                const Live* v = (s_meetingsDone == 0 && !s_victimKey.empty()) ? findLive(s_victimKey) : nullptr;
+                const bool bodyReport = v != nullptr && v->pd != nullptr && v->pd->fields.IsDead;
+                const Live* reporter = findLive(s_reporterKey);   // the retry keeps the same caller
+                if (reporter != nullptr && !isAlive(*reporter)) reporter = nullptr;
+                if (reporter == nullptr) {
+                    std::vector<const Live*> fresh, any;
+                    for (const auto& p : snap) {
+                        if (!isAlive(p)) continue;
+                        if (bodyReport && p.isHost) continue;   // the host killed him: somebody else finds the body
+                        any.push_back(&p);
+                        const uint8_t id = p.pc->fields.PlayerId;
+                        const bool used = std::find(s_reportersUsed.begin(), s_reportersUsed.end(), id) != s_reportersUsed.end();
+                        if (bodyReport || (!used && p.pc->fields.RemainingEmergencies > 0)) fresh.push_back(&p);
+                    }
+                    auto& from = !fresh.empty() ? fresh : any;
+                    if (!from.empty()) reporter = from[std::uniform_int_distribution<size_t>(0, from.size() - 1)(Rng())];
+                }
+                if (reporter == nullptr) {
+                    LOG_DEBUG("Shields: nobody alive who could call the meeting");
+                    return;
+                }
+                if (s_meetingCalls == 0) s_reportersUsed.push_back(reporter->pc->fields.PlayerId);
+                s_reporterKey = reporter->key;
+                State.rpcQueue.push(new ShieldsCallMeeting(s_meetingCalls + 1, reporter->pc, bodyReport ? v->pc : nullptr));
                 s_meetingCalls++;
                 s_meetingCalledAt = now;
-                LOG_DEBUG(std::format("Shields: calling meeting {}/{} ({}, {}x, {:.1f}s after the game loaded)", s_meetingsDone + 1, s_meetingsPlanned, v != nullptr ? "body report" : "emergency", s_meetingCalls, now - s_loadedAt));
+                s_stepId.store(bodyReport ? (int)kStepBodyReport : (int)kStepEmergency); s_stepAt.store(now);
+                LOG_DEBUG(std::format("Shields: {} calls meeting {}/{} ({}, attempt {}, {:.1f}s after the game loaded)", reporter->name, s_meetingsDone + 1, s_meetingsPlanned, bodyReport ? "body report" : "emergency", s_meetingCalls, now - s_loadedAt));
                 return;
             }
             if (now - s_meetingCalledAt > kMeetingRetryAfter) {
@@ -2257,6 +2454,7 @@ namespace Shields {
             s_endSent = false;
             s_meetingRound = false;
             s_allowMeeting.store(false);
+            s_voteMode.store(0);
             s_allowEnd.store(false);
             s_loadedAt = -1.f;
             s_status = "Idle";
@@ -2278,7 +2476,12 @@ namespace Shields {
             if (!IsInLobby() || s_phase == Phase::Countdown || *Game::pAmongUsClient == nullptr) return;
             const int cap = (std::clamp)(State.ShieldsLobbyCapacity, 4, 15);
             if (cap != s_enfCap) { s_enfCap = cap; s_enfSince = now; }   // players who were in when it was set stay
-            if ((int)snap.size() <= cap || now - s_kickAt < kKickGap) return;
+            // One seat is held for every player who farmed (holds XP) and has not come back yet.
+            const float giveUp = (std::max)(WaitSeconds(), kMinReturnWait);
+            int reserved = 0;
+            for (const auto& t : s_players)
+                if (!t.Present && t.HadImpostor && !t.XpLost && !t.Patched && t.AbsentFor < giveUp) reserved++;
+            if ((int)snap.size() + reserved <= cap || now - s_kickAt < kKickGap) return;
             const Live* victim = nullptr;
             float newest = -1.f;
             for (const auto& p : snap) {
@@ -2290,7 +2493,7 @@ namespace Shields {
                 if (t->FirstSeenAt > newest) { newest = t->FirstSeenAt; victim = &p; }
             }
             if (victim == nullptr) return;
-            LOG_INFO(std::format("Shields: the lobby is full ({}/{}) - {} was kicked", (int)snap.size(), cap, victim->name));
+            LOG_INFO(std::format("Shields: the lobby is full ({}/{}, {} seat(s) held for farmed players) - {} was kicked", (int)snap.size(), cap, reserved, victim->name));
             InnerNetClient_KickPlayer((InnerNetClient*)(*Game::pAmongUsClient), victim->clientId, false, NULL);
             s_kickAt = now;
         }
@@ -2335,7 +2538,23 @@ namespace Shields {
             s_capRaised = (want != lobbyCap);
         }
 
+        // A new lobby (the host left and created another one) starts a new cycle at once: its game id is a different one. The same lobby keeps
+        // its id through every round, the end screen and the rejoin, so nothing else restarts the cycle.
+        int s_lobbyGameId = 0;
+        void CheckNewLobby() {
+            if (*Game::pAmongUsClient == nullptr || (!IsInLobby() && !IsInGame())) return;
+            const int id = (int)(*Game::pAmongUsClient)->fields._.GameId;
+            if (id == 0) return;
+            if (s_lobbyGameId != 0 && id != s_lobbyGameId) {
+                LOG_INFO(std::format("Shields: a new lobby (game id {} -> {}) - cycle restarted", s_lobbyGameId, id));
+                s_frozen.clear();   // the old lobby's connections are gone: nothing to unfreeze there (the client ids are handed out again)
+                ResetLocked();
+            }
+            s_lobbyGameId = id;
+        }
+
         void UpdateLocked() {
+            CheckNewLobby();
             // What the user switched on. Whether we are the host is a different matter: the client is not the host for a moment while
             // the end screen loads and it joins the lobby again (the log shows host=0 there). That must not stop the automation, it
             // would forget that a round just ended and the levels would never be checked.
@@ -2548,6 +2767,35 @@ namespace Shields {
         return State.Shields && State.ShieldsRunning && !State.PanicMode && !State.AutoLevelFarmActive && IsHost();
     }
 
+    // The vote of a player in a meeting drain round (called by the MeetingHud.CastVote hook, host only, no lock): the id the vote goes to, or -1 to
+    // leave it as it is. Players vote on their own; every vote becomes a skip, or in the last meeting a vote for the impostor.
+    int RedirectVote(uint8_t voterId, uint8_t suspectId) {
+        (void)voterId;
+        const int mode = s_voteMode.load();
+        if (mode == 1) return 253;   // PlayerVoteArea.SkippedVote
+        if (mode == 2) { const int t = s_voteTarget.load(); return t >= 0 ? t : -1; }
+        (void)suspectId;
+        return -1;
+    }
+
+    // Players tab: Freeze Player / Unfreeze Player (host). IsFrozen is also true for the players the automation froze while farming.
+    bool IsFrozen(uint8_t playerId) {
+        std::lock_guard<std::mutex> lock(s_mtx);
+        for (const auto& m : s_manual) if (m.Id == playerId) return true;
+        for (const auto& f : s_frozen) if (f.Id == playerId && !f.IsHost && f.Sent) return true;
+        return false;
+    }
+
+    static void QueueFreeze(PlayerControl* pc, bool freeze) {
+        if (pc == nullptr || !IsHost()) return;
+        auto pd = GetPlayerData(pc);
+        if (pd == nullptr || pd->fields.Disconnected) return;
+        std::lock_guard<std::mutex> lock(s_mtx);
+        s_freezeReqs.push_back({ pc->fields.PlayerId, pd->fields.ClientId, freeze });
+    }
+    void FreezePlayer(PlayerControl* pc) { QueueFreeze(pc, true); }
+    void UnfreezePlayer(PlayerControl* pc) { QueueFreeze(pc, false); }
+
     // True while a drain round that ends with a meeting is running: the PlayerControl hooks let that meeting through.
     bool AllowsMeeting() {
         return s_allowMeeting.load();
@@ -2587,6 +2835,7 @@ namespace Shields {
             std::lock_guard<std::mutex> lock(s_mtx);
             s_crumbFrame++;
             s_crumb = "Update";
+            ManualFreezeTick(Now());
             if (s_nextGameAt >= 0.f && Now() >= s_nextGameAt) {
                 s_nextGameAt = -1.f;
                 // the screen is looked up again (it may be gone: the host left the end screen another way)
@@ -2644,6 +2893,20 @@ namespace Shields {
     void Reset() {
         std::lock_guard<std::mutex> lock(s_mtx);
         ResetLocked();
+    }
+
+    // Called by the disconnect hooks (no lock: atomics only). When the server drops the host in the middle of a meeting drain round the log
+    // says after which step it happened, and a "Hacking" (10) right after the scripted kill / body report switches the kill off.
+    void OnDisconnected(int reason) {
+        const int step = s_stepId.load();
+        if (step == (int)kStepNone) return;
+        s_stepId.store((int)kStepNone);   // the second disconnect hook of the same drop says nothing
+        const float since = Now() - s_stepAt.load();
+        LOG_INFO(std::format("Shields: disconnected (reason {}) during a meeting drain round, {:.1f}s after the last step: {}", reason, since, StepName(step)));
+        if (reason == 10 && (step == (int)kStepKill || step == (int)kStepBodyReport)) {
+            s_skipScriptedKill.store(true);
+            LOG_INFO("Shields: the server called that action hacking even though the kill / report came from the host himself - meeting drain rounds do not kill / report a body any more (the first meeting is an emergency meeting)");
+        }
     }
 
     // Called by the shush animation and the team / role screen hooks (every frame they run). Only counts, it never takes the lock.
