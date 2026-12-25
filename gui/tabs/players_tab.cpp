@@ -152,7 +152,9 @@ namespace PlayersTab {
             }; // this too
 
             ImGui::SameLine(100 * State.dpiScale);
+            ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, (std::max)(ImGui::GetStyle().GrabMinSize, 80.f * State.dpiScale));
             ImGui::BeginChild("players#list", ImVec2(200, 0) * State.dpiScale, true, ImGuiWindowFlags_NoBackground);
+            ImGui::PopStyleVar();
 
             if (!State.selectedPlayer.has_value() || State.selectedPlayer.validate().is_Disconnected()) {
                 State.selectedPlayer = {};
@@ -572,7 +574,7 @@ namespace PlayersTab {
             ImGui::EndChild();
             if (ShouldUsePlayerPicker()) {
                 ImGui::SameLine();
-                ImGui::BeginChild("playerpicker#actions", ImVec2(300, 0) * State.dpiScale, true, ImGuiWindowFlags_NoBackground);
+                ImGui::BeginChild("playerpicker#actions", ImVec2(0.f, 0.f), true, ImGuiWindowFlags_NoBackground);
 
                 ImGui::Text(GetPlayerPickerDetails().c_str());
 
@@ -589,7 +591,7 @@ namespace PlayersTab {
             }
             else {
                 ImGui::SameLine();
-                ImGui::BeginChild("players#buttons", ImVec2(300, 0) * State.dpiScale, true, ImGuiWindowFlags_NoBackground);
+                ImGui::BeginChild("players#buttons", ImVec2(0.f, 0.f), true, ImGuiWindowFlags_NoBackground);
                 if (selectedPlayer.has_value()) {
                     if (TabGroup("Player", openPlayer)) {
                         CloseOtherGroups(Groups::Player);
@@ -603,7 +605,9 @@ namespace PlayersTab {
                         CloseOtherGroups(Groups::Info);
                     }
                 }
-                ImGui::BeginChild("players#actions", ImVec2(300, 0) * State.dpiScale, true, ImGuiWindowFlags_NoBackground);
+                ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, (std::max)(ImGui::GetStyle().GrabMinSize, 80.f * State.dpiScale));
+                ImGui::BeginChild("players#actions", ImVec2(0.f, 0.f), true, ImGuiWindowFlags_NoBackground);   // takes the room that is left, so the scroll bar is not cut off
+                ImGui::PopStyleVar();
                 if (openPlayer && selectedPlayer.has_value())
                 {
                     if (State.DisableMeetings && IsHost()) ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "Meetings have been disabled.");
@@ -850,13 +854,21 @@ namespace PlayersTab {
                                 }
                             }
                         }
-                        else if (IsInGame() && (!selectedPlayer.is_Host() || selectedPlayers.size() != 1)) {
+                        else if (IsInGame()) {
+                            // Selecting the host alone works differently: there is no one else to tell the host to ban, so this
+                            // floods the real host with the CheckShapeshift RPC instead (what the old "Kick Host" button did).
+                            const bool hostOnly = selectedPlayer.is_Host() && selectedPlayers.size() == 1;
                             if (AnimatedButton("Attempt to Ban")) {
-                                for (auto p : selectedPlayers) {
-                                    if (p.has_value() && p.validate().is_LocalPlayer()) continue;
-                                    if (p.has_value() &&
-                                        p.validate().get_PlayerControl()->fields._.NetId == hostId) continue;
-                                    State.rpcQueue.push(new AttemptToBan(p.validate().get_PlayerControl()));
+                                if (hostOnly) {
+                                    AttemptToKickHost();
+                                }
+                                else {
+                                    for (auto p : selectedPlayers) {
+                                        if (p.has_value() && p.validate().is_LocalPlayer()) continue;
+                                        if (p.has_value() &&
+                                            p.validate().get_PlayerControl()->fields._.NetId == hostId) continue;
+                                        State.rpcQueue.push(new AttemptToBan(p.validate().get_PlayerControl()));
+                                    }
                                 }
                             }
                         }
@@ -1037,7 +1049,7 @@ namespace PlayersTab {
                         if (!State.KeepProtectedPlayers.empty()) {
                             if (!State.selectedPlayers.empty()) ImGui::SameLine();
                             ImGui::SetNextItemWidth(ImGui::CalcItemWidth() * 0.4f);
-                            ImGui::InputInt("Delay (ms)", &State.KeepProtectDelayMs);
+                            ImGui::InputInt("ms", &State.KeepProtectDelayMs);
                             State.KeepProtectDelayMs = std::max<int>(1, State.KeepProtectDelayMs);
                         }
                     }

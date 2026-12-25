@@ -1313,6 +1313,10 @@ void dPlayerControl_HandleRpc(PlayerControl* __this, uint8_t callId, MessageRead
         if (!State.GameLoaded && (callId == (uint8_t)RpcCalls__Enum::ReportDeadBody || callId == (uint8_t)RpcCalls__Enum::StartMeeting) &&
             !State.PanicMode && State.AntiExploit_CrashLobbyHost)
             return;
+        // Shields drain rounds: nobody but the host (the scripted kill) may kill
+        if (State.Shields && IsHost() && !State.PanicMode && callId == (uint8_t)RpcCalls__Enum::CheckMurder &&
+            __this != *Game::pLocalPlayer && Shields::BlocksPlayerKills())
+            return;
         if (!State.PanicMode && State.DisableKills && callId == (uint8_t)RpcCalls__Enum::CheckMurder) {
             //PlayerControl* target = MessageExtensions_ReadNetObject_1(reader, NULL);
             //PlayerControl_RpcProtectPlayer(*Game::pLocalPlayer, target, GetPlayerOutfit(GetPlayerData(target))->fields.ColorId, NULL);

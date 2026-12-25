@@ -1314,7 +1314,7 @@ NetworkedPlayerInfo_PlayerOutfit* GetPlayerOutfit(NetworkedPlayerInfo* player, b
 
 bool PlayerIsImpostor(NetworkedPlayerInfo* player) {
     if (player->fields.Role == nullptr) return false;
-    
+
     return player->fields.Role->fields.TeamType == RoleTeamTypes__Enum::Impostor;
 }
 
@@ -1376,7 +1376,7 @@ PlayerControl* ResolveTargetByColor(int colorId) {
 std::vector<int> GetFriendCodeRoleIndices(const std::string& friendCode) {
     std::vector<int> result;
     if (friendCode.empty()) return result;
-    for (size_t i = 1; i < State.Mod_RoleMembers.size(); i++) { 
+    for (size_t i = 1; i < State.Mod_RoleMembers.size(); i++) {
         auto& members = State.Mod_RoleMembers[i];
         if (std::find(members.begin(), members.end(), friendCode) != members.end()) result.push_back((int)i);
     }
@@ -1393,11 +1393,11 @@ void SetFriendCodeInRole(const std::string& friendCode, int roleIndex, bool memb
 }
 
 int GetFriendCodeMaxRank(const std::string& friendCode) {
-    int maxRank = 0; 
+    int maxRank = 0;
     if (friendCode.empty()) return maxRank;
     for (size_t i = 0; i < State.Mod_RoleNames.size(); i++) {
         if (i >= State.Mod_RoleMembers.size() || i >= State.Mod_RoleRank.size()) continue;
-        bool isMember = i == 0; 
+        bool isMember = i == 0;
         if (!isMember) {
             auto& members = State.Mod_RoleMembers[i];
             isMember = std::find(members.begin(), members.end(), friendCode) != members.end();
@@ -2449,6 +2449,15 @@ bool IsDater(std::string username, int playerCount) {
     return false;
 }
 
+void AttemptToKickHost() {
+    // same method the host-side InnerNetClient tick already drains via State.kickHostCount/kickHostDelay
+    if (!Game::pAmongUsClient || !*Game::pAmongUsClient || !Game::pLocalPlayer || !*Game::pLocalPlayer) return;
+    if (!IsInGame()) return;
+
+    State.kickHostCount = 90;
+    State.kickHostDelay = 0;
+}
+
 void SendKillImmuneToggle(bool enabled, PlayerControl* player) {
     // original code: https://github.com/MrDiamond64/Hydra/blob/main/src/features/Immortality.cs
     // if the server thinks we're in a vent, all CheckMurder RPCs fail
@@ -2509,7 +2518,7 @@ void SendBootVentNonHost(PlayerControl* player, int ventId, int targetNetId) {
 
         bool isKillImmune = (player == *Game::pLocalPlayer && State.KillImmunity) || State.KillImmunityForEveryone ||
             std::find(State.KillImmunePlayers.begin(), State.KillImmunePlayers.end(), player->fields.PlayerId) != State.KillImmunePlayers.end();
-        
+
         if (!State.PanicMode && isKillImmune) {
             SendKillImmuneToggle(true, player);
         }
@@ -2609,7 +2618,7 @@ std::string GetTimeString(bool useLeadingZeroForHours, bool showSeconds) {
     gmtime_s(&tm, &t);
     int hours = tm.tm_hour;
     std::string secondStr = showSeconds ? std::format(":{}{}", tm.tm_sec < 10 ? "0" : "", tm.tm_sec) : "";
-    
+
     if (State.Use12HourFormat) {
         int h12 = (hours % 12 == 0) ? 12 : (hours % 12);
         std::string hourStr = useLeadingZeroForHours ? std::format("{:%I}", offsetTime) :
@@ -2617,7 +2626,7 @@ std::string GetTimeString(bool useLeadingZeroForHours, bool showSeconds) {
         std::string remaining = std::format("{:%M}", offsetTime) + secondStr;
         return std::format("{}:{} {}", hourStr, remaining, hours < 12 ? State.AmString : State.PmString);
     }
-    
+
     std::string hourStr = useLeadingZeroForHours ? std::format("{:%H}", offsetTime) :
         std::format("{}", hours);
     std::string remaining = std::format("{:%M}", offsetTime) + secondStr;
@@ -3072,7 +3081,7 @@ void TrackPlayers()
 
         if (hist.size() >= 100) hist.pop_front();
 
-        Settings::RememberedPlayer rp { name, fc, puid, level, platform, nameCheck, isCheater, cheatName };
+        Settings::RememberedPlayer rp{ name, fc, puid, level, platform, nameCheck, isCheater, cheatName };
         hist.push_back(rp);
         needSave = true;
     }
@@ -3128,7 +3137,7 @@ static uint64_t GeneratePsnId() {
     return Random64(1000000000000000ULL, 9999999999999999ULL);
 }
 
-static uint64_t GenerateXboxId() { 
+static uint64_t GenerateXboxId() {
     return Random64(0x10000000000ULL, 0xFFFFFFFFFFFFULL);
 }
 

@@ -567,12 +567,14 @@ namespace HostTab {
                             ImGui::SameLine();
                             ToggleButton("Pause Automation", &State.ShieldsPaused);
                         }
-                        if (ToggleButton("Announce In Chat", &State.ShieldsAnnounce)) State.Save();
-                        ImGui::SameLine();
                         if (ToggleButton("Freeze Farmers", &State.ShieldsFreezeFarmers)) State.Save();
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Farm rounds: the impostors and the crewmate each of them farms on are teleported to a vent and cannot move.");
+                        ImGui::SameLine();
                         if (ToggleButton("Force Drain", &State.ShieldsForceDrain)) State.Save();
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drains the players who hold XP first: players waiting for a turn are ignored until nobody holds XP any more.");
+                        if (ToggleButton("Send XP Updates In Chat", &State.ShieldsAnnounce)) State.Save();
+                        // ToggleButton draws the name last, so this hover is on the name, not on the switch
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Posts in lobby chat who has XP and who doesn't after a farm round, and tells drained / patched players when they may rejoin.");
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("Lobby Capacity##Shields", &State.ShieldsLobbyCapacity)) State.ShieldsLobbyCapacity = std::clamp(State.ShieldsLobbyCapacity, 4, 15);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
@@ -602,22 +604,18 @@ namespace HostTab {
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputFloat("##ShieldsWaitForPlayers", &State.AutoStartTimer, 1.f, 10.f, "%.0f")) State.AutoStartTimer = std::clamp(State.AutoStartTimer, 5.f, 600.f);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                        shieldsLabel("Wait For Players (s)", "Longest wait for the last round's players to come back before the next round starts anyway.");
+                        shieldsLabel("Wait For Players (s)", "Max amount of wait for players to rejoin after a game end or after they drain / get patched.");
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         ImGui::InputFloat("End Screen Time (s)##Shields", &State.ShieldsEndScreenTime, 0.5f, 1.f, "%.1f");   // how long the XP screen stays up before "next game"; 0 = skip it
                         if (ImGui::IsItemDeactivatedAfterEdit()) { State.ShieldsEndScreenTime = std::clamp(State.ShieldsEndScreenTime, 0.f, 30.f); State.Save(); }
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("##ShieldsDiscussionTimer", &State.ShieldsRoundGap)) State.ShieldsRoundGap = std::clamp(State.ShieldsRoundGap, 5, 300);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                        shieldsLabel("Discussion Timer (s)", "Minimum time the lobby gets to talk after a farm round before the next one starts.");
-                        ImGui::SetNextItemWidth(100 * State.dpiScale);
-                        if (ImGui::InputInt("##ShieldsRejoinWait", &State.ShieldsRejoinAfterDrain)) State.ShieldsRejoinAfterDrain = std::clamp(State.ShieldsRejoinAfterDrain, 0, 300);
-                        if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                        shieldsLabel("Rejoin Wait After Drain (s)", "How long a drained / patched player must wait before rejoining. No round starts before it is over.");
+                        shieldsLabel("Discussion Timer (s)", "Minimum time the lobby gets to talk after a farm round before the next round starts.");
                         ImGui::SetNextItemWidth(100 * State.dpiScale);
                         if (ImGui::InputInt("##ShieldsDrainMeetings", &State.ShieldsDrainMeetings)) State.ShieldsDrainMeetings = std::clamp(State.ShieldsDrainMeetings, 1, 6);
                         if (ImGui::IsItemDeactivatedAfterEdit()) State.Save();
-                        shieldsLabel("Meetings Per Drain Round", "Drain By Meeting: the first meeting is a body report after a random kill, every meeting but the last is skipped by everybody, the last one votes the impostor out. Each meeting lasts the game's Discussion + Voting time.");
+                        shieldsLabel("Meetings Per Drain Round", "Drain By Meeting: the first meeting is a body report after a random kill, every meeting but the last is skipped by everyone, the last one votes the impostor out. Each meeting lasts the game's Discussion + Voting time.");
                         {
                             // the selector below the last bar, the same width, with the left / right arrows
                             static const std::vector<const char*> kDrainModes = { "Drain By Meeting", "Drain By Timer" };

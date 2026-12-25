@@ -120,6 +120,8 @@ namespace Shields {
     // True while a drain round that ends with a meeting is running (Drain By Meeting). The PlayerControl meeting hooks let that round's
     // meeting through (Shields normally blocks meetings), also with only 2 or 3 players in the lobby.
     bool AllowsMeeting();
+    // True while a drain round runs: the PlayerControl hooks drop the kills of every player but the host (the scripted kill is the host's own).
+    bool BlocksPlayerKills();
 
     // Called by the AmongUsClient.OnPlayerLeft hook (host, in a game): the player counts as gone at once and their Give Kill Immunity slot goes to another crewmate.
     void OnPlayerLeft(uint8_t playerId);

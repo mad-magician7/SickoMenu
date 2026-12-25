@@ -282,9 +282,9 @@ void ControlAppearance(bool randomize);
 bool PlayerIsImpostor(NetworkedPlayerInfo* player);
 bool FriendCodeHasPermission(const std::string& friendCode, const std::string& commandKey);
 bool PlayerHasPermission(PlayerControl* pc, const std::string& commandKey);
-int FindColorIdByName(const std::string& lowerName); 
-PlayerControl* ResolveTargetByName(const std::string& lowerName); 
-PlayerControl* ResolveTargetByColor(int colorId); 
+int FindColorIdByName(const std::string& lowerName);
+PlayerControl* ResolveTargetByName(const std::string& lowerName);
+PlayerControl* ResolveTargetByColor(int colorId);
 std::vector<int> GetFriendCodeRoleIndices(const std::string& friendCode);
 void SetFriendCodeInRole(const std::string& friendCode, int roleIndex, bool member);
 int GetFriendCodeMaxRank(const std::string& friendCode);
@@ -307,6 +307,8 @@ bool IsRandomAUName(const std::string& name);
 bool IsDater(std::string username, int playerCount = 4);
 void SendKillImmuneToggle(bool enabled, PlayerControl* player = NULL);
 void SendBootVentNonHost(PlayerControl* player, int ventId, int targetNetId = -2);
+// Non-host use: floods the real host with the CheckShapeshift RPC (used to be the "Kick Host" button); only works in a game.
+void AttemptToKickHost();
 std::string GetTimeString(bool useLeadingZeroForHours = true, bool showSeconds = true);
 void UpdateDisguiseOutfit(PlayerControl* player);
 MessageWriter* BeginPackedMessage(int targetNetId = -1, SendOption__Enum sendOption = SendOption__Enum::Reliable);
@@ -363,7 +365,7 @@ private:
 class GameOptions {
 public:
 	GameOptions();
-	GameOptions(app::IGameOptions* options) : _options(options){};
+	GameOptions(app::IGameOptions* options) : _options(options) {};
 
 	constexpr bool HasOptions() const {
 		return _options != nullptr;

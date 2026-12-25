@@ -54,18 +54,6 @@ namespace GameTab {
         else if (name == "History") CloseOtherGroups(Groups::History);
         else if (name == "Options" && (GameOptions().HasOptions() && (IsInGame() || IsInLobby()))) CloseOtherGroups(Groups::Options);
     }
-    static void KickHost()
-    {
-        if (!Game::pAmongUsClient || !*Game::pAmongUsClient ||
-            !Game::pLocalPlayer || !*Game::pLocalPlayer)
-            return;
-
-        if (!IsInGame())
-            return;
-
-        State.kickHostCount = 90;
-        State.kickHostDelay = 0;
-    }
     void Render() {
         ImGui::SameLine(100 * State.dpiScale);
         ImGui::BeginChild("###GameButtons", ImVec2(500 * State.dpiScale, 0), true, ImGuiWindowFlags_NoBackground);
@@ -1154,12 +1142,6 @@ namespace GameTab {
             if (ToggleButton("Auto Votekick Everyone", &State.AutoVotekickEveryoneActive)) {
                 if (State.AutoVotekickEveryoneActive) State.AutoKickHostActive = false; // same reason, reversed
                 State.Save();
-            }
-            if (IsInGame()) {
-                if (AnimatedButton("Kick Host")) {
-                    KickHost();
-                }
-                ImGui::SameLine();
             }
             if (AnimatedButton("Votekick Everyone")) {
                 for (auto p : GetAllPlayerControl()) {
