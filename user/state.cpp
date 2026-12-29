@@ -612,6 +612,16 @@ void Settings::Load() {
 
         JSON_TRYGET("WhitelistFriendCodes", this->WhitelistFriendCodes);
         JSON_TRYGET("BlacklistFriendCodes", this->BlacklistFriendCodes);
+        if (j.contains("PlayerNotes") && j["PlayerNotes"].is_array()) {
+            this->PlayerNotes.clear();
+            for (auto& item : j["PlayerNotes"]) {
+                if (!item.contains("FriendCode") || !item["FriendCode"].is_string()) continue;
+                Settings::PlayerNote note;
+                if (item.contains("Name") && item["Name"].is_string()) note.Name = item["Name"].get<std::string>();
+                if (item.contains("Note") && item["Note"].is_string()) note.Note = item["Note"].get<std::string>();
+                this->PlayerNotes[item["FriendCode"].get<std::string>()] = note;
+            }
+        }
         JSON_TRYGET("WarnedFriendCodes", this->WarnedFriendCodes);
         JSON_TRYGET("WarnReasons", this->WarnReasons);
         JSON_TRYGET("LockedNames", this->LockedNames);
@@ -1409,6 +1419,12 @@ void Settings::Save() {
 
                 { "WhitelistFriendCodes", this->WhitelistFriendCodes },
                 { "BlacklistFriendCodes", this->BlacklistFriendCodes },
+                { "PlayerNotes", [&]() {
+                    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
+                    for (const auto& [fc, note] : this->PlayerNotes)
+                        arr.push_back({ { "FriendCode", fc }, { "Name", note.Name }, { "Note", note.Note } });
+                    return arr;
+                }() },
                 { "WarnedFriendCodes", this->WarnedFriendCodes },
                 { "WarnReasons", this->WarnReasons },
                 { "LockedNames", this->LockedNames },

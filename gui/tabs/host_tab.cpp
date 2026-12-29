@@ -133,7 +133,8 @@ namespace HostTab {
             app::RoleTypes__Enum::GuardianAngel, app::RoleTypes__Enum::Shapeshifter,
             app::RoleTypes__Enum::Noisemaker, app::RoleTypes__Enum::Phantom,
             app::RoleTypes__Enum::Tracker, app::RoleTypes__Enum::Detective,
-            app::RoleTypes__Enum::Viper, RoleTypes__Enum::Judge
+            app::RoleTypes__Enum::Viper, RoleTypes__Enum::Judge,
+            app::RoleTypes__Enum::SpiritGuide   // Influencer: how many there are and the chance (the message cooldown was already saved)
         };
         for (auto role : roles) {
             Settings::RolePreset rp;

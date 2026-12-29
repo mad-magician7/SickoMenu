@@ -55,7 +55,7 @@ namespace Shields {
         constexpr int kMaxMeetingCalls = 2;
         constexpr int kMeetingMinPlayers = 4;       // lobby size (host included) from which a drain round ends with meetings and the game ends by itself (the impostor, one crewmate who is killed and at least two more, so the kill does not end the game)
         constexpr float kMinDrainSeconds = 30.f;      // a timed drain round lasts the Drain Length (host tab) after the game has loaded, never less than this (30s is the least the server pays XP for)
-        constexpr float kStageQueueLead = 10.f;       // a round that is ready to start waits this long so the "Stage Queued" chat message is seen first
+        constexpr float kStageQueueLead = 5.f;       // a round that is ready to start waits this long so the "Stage Queued" chat message is seen first
         constexpr float kMeetingDelay = 1.f;          // (not used any more, the kill delay below replaces it)
         constexpr float kKillDelay = 5.f;             // a meeting drain round: the host's random kill goes out this long after the game has loaded (the intro is over, everybody is walking around)
         constexpr float kKillCheckWait = 3.f;         // after the kill the victim has this long to show up dead; if not, no body is reported (a report for a living player is not valid)
@@ -153,6 +153,7 @@ namespace Shields {
             int HoldFor = -1;       // >= 0: a patched message, no round (farm or drain) starts for this many seconds after it is sent
             std::string Key;        // the player the message is about (the hold ends early when they are back)
             float QueuedAt = 0.f;
+            bool Stage = false;     // a "Stage Queued" message or the partner-wait notice that follows it: never holds the start countdown up, dropped if it missed its round
         };
 
         // A player a hold is waiting for: the hold is over as soon as they have left and come back.
@@ -221,6 +222,7 @@ namespace Shields {
         bool s_drainStarted = false;   // everybody had a turn in this cycle: from here on a player who is waiting for a turn waits for a partner
         Phase s_phase = Phase::Idle;
         int s_round = 0;
+        bool s_stageMsgSent = false;             // "Stage Queued" already went out for the next round
         int s_cycle = 1;
 
         bool s_inRound = false;
@@ -237,11 +239,16 @@ namespace Shields {
         float s_stageQueueAt = -1.f;              // >=0: a round is ready and the "Stage Queued" message went out, counting down to the actual start
         float s_stageNotReadySince = -1.f;        // >=0: s_wantStart has been false this long - a hold is only cancelled once this is a real wait, not a one-tick stage flip
         Stage s_stageAnnounced = Stage::Farm;     // the stage the running hold's message described (meaningful only while s_stageQueueAt >= 0)
+        constexpr int kPartnerMsgEvery = 2;       // the partner-wait notice goes out at most every this many rounds (every round felt like spam)
+        int   s_partnerLastRound = -100;          // s_round when the notice was last queued
+        int   s_partnerNeed = 0;                  // >0: a waiting player has no partner yet (set by EvaluateStartInner every pass): how many more are needed
+        std::vector<std::string> s_partnerNames;  // ... and who is waiting
+        float s_rosterDeadline = 0.f;             // end of Wait For Players while players of the last round are still missing in its final kStageQueueLead seconds
         bool s_partnerWaitAnnounced = false;      // the "needs a partner" chat message was already sent for the wait that is running now
         float s_loadedAt = -1.f;
         float s_lastForceEndAt = -100.f;         // the last time the game was force ended
         float s_roundEndedAt = 0.f;
-        float s_rosterBackAt = -1.f;             // since when the players of the last round are back in the lobby (the Discussion Timer counts from here), -1: not yet
+        float s_timedHoldEnd = 0.f;              // when the last of the timed waits (discussion, rejoin, patched) is over
         float s_endSentAt = 0.f;
         float s_lastRoundSpan = 0.f;             // how long the last round took (the lobby timer may have restarted when it started, not when it ended)
         int s_roundImpTotal = 0;                 // impostors the running farm round started with
@@ -493,6 +500,12 @@ namespace Shields {
         void Announce(const std::string& msg) {
             LOG_INFO(msg);
             if (State.ShieldsAnnounce) s_chat.push_back({ msg, -1 });
+        }
+
+        // Same toggle (Send XP Updates In Chat), but flagged as a stage message: it does not hold the start countdown up.
+        void AnnounceStage(const std::string& msg) {
+            LOG_INFO(msg);
+            if (State.ShieldsAnnounce) { ChatItem c; c.Text = msg; c.Stage = true; s_chat.push_back(std::move(c)); }
         }
 
         // A player's XP is gone: tell the lobby when they may rejoin. The next farm round waits for that time.
@@ -1297,6 +1310,8 @@ namespace Shields {
             s_drainStarted = false;
             s_phase = Phase::Idle;
             s_round = 0;
+            s_partnerLastRound = -100;
+            s_stageMsgSent = false;
             s_cycle = 1;
             s_inRound = false;
             s_wantStart = false;
@@ -1660,7 +1675,6 @@ namespace Shields {
                 return;
             }
             s_roundEndedAt = now;
-            s_rosterBackAt = -1.f;
             s_lastRoundFarm = (s_stage == Stage::Farm);
             // A round that was ended sooner than kMinFarmSeconds after the game had loaded (a farm round: or its Round Length, when that is
             // shorter) gave nobody any XP: nobody's level is checked after it (the level cannot have changed), and the players who were
@@ -1805,21 +1819,26 @@ namespace Shields {
 
         // Why the round cannot start yet ("" = nothing is in the way).
         std::string HoldReason(float now, bool stable) {
+            // The timed waits run side by side: with each other, with Wait For Players (all counted from the end of the round) and with the
+            // Stage Queued lead, so one of them only holds the round here while it has more than kStageQueueLead seconds left.
+            const float gap = (float)std::clamp(State.ShieldsRoundGap, 5, 300);
+            const float talkUntil = s_lastRoundFarm ? s_roundEndedAt + gap : 0.f;
+            s_timedHoldEnd = (std::max)({ talkUntil, s_rejoinHoldUntil, s_patchHoldUntil, s_rosterDeadline });
             if (PatchedMessagePending()) return "Telling the lobby about a patched player";
-            if (now < s_patchHoldUntil) return std::format("Waiting {}s because a player is patched", (int)std::ceil(s_patchHoldUntil - now));
+            if (s_patchHoldUntil - now > kStageQueueLead) return std::format("Waiting {}s because a player is patched", (int)std::ceil(s_patchHoldUntil - now));
             if (s_lastRoundFarm) {
                 if (s_rosterPending) return "Sending the XP list soon";
-                const float gap = (float)std::clamp(State.ShieldsRoundGap, 5, 300);
-                // counted from the moment the players of the last round are back in the lobby (not from the end of the round, which was the
-                // time they were still loading back in)
-                const float left = gap - (s_rosterBackAt >= 0.f ? now - s_rosterBackAt : 0.f);
-                if (left > 0.f) return std::format("Discussion time: next round in {}s", (int)std::ceil(left));
+                if (talkUntil - now > kStageQueueLead) return std::format("Discussion time: next round in {}s", (int)std::ceil(talkUntil - now));
             }
             // somebody drained: the message goes out, then the lobby waits the Rejoin After Drain time (also between drain rounds)
             if (DrainedMessagePending()) return "Telling drained players when they may rejoin";
-            if (now < s_rejoinHoldUntil) return std::format("Waiting {}s for drained players to rejoin", (int)std::ceil(s_rejoinHoldUntil - now));
-            if (!s_chat.empty()) return "Sending chat messages";   // a message that is still queued goes out before the next round
-            if (ChecksPending(now)) return "Checking levels after the last round";
+            if (s_rejoinHoldUntil - now > kStageQueueLead) return std::format("Waiting {}s for drained players to rejoin", (int)std::ceil(s_rejoinHoldUntil - now));
+            // a message that is still queued goes out before the next round (the Stage Queued one does not hold its own countdown up)
+            for (const auto& c : s_chat)
+                if (!c.Stage) return "Sending chat messages";
+            // Once the Stage Queued countdown runs, a join / leave must not start it over (the message is already out): the level check of
+            // somebody who just joined no longer holds the round, they are simply not picked (CanFarm / NeedsCheck are handled at the next round).
+            if (s_stageQueueAt < 0.f && ChecksPending(now)) return "Checking levels after the last round";
             if (!stable) return "Lobby is still changing";
             return "";
         }
@@ -1845,13 +1864,15 @@ namespace Shields {
             std::string who;
             for (const auto& n : names) { if (!who.empty()) who += ", "; who += n; }
             const bool plural = names.size() > 1;
-            Announce(CutChat(std::format("{} {} {} to wait for {} more Player{} to farm XP to avoid high amount of Farm Rounds.",
+            AnnounceStage(CutChat(std::format("{} {} {} to wait for {} more Player{} to farm XP to avoid high amount of Farm Rounds.",
                 plural ? "Players" : "Player", who, plural ? "need" : "needs", need, need > 1 ? "s" : "")));
         }
 
         // ~10s before a round starts (see EvaluateStart, which holds the start open that long), a short chat heads-up on what is
         // queued: players kept asking what a mid-drain meeting was and why one player sat out of a farm round.
         void AnnounceStageQueued(const std::vector<Live>& snap) {
+            if (s_stageMsgSent) return;
+            s_stageMsgSent = true;
             if (s_stage == Stage::Farm) {
                 std::string who;
                 for (const auto& key : s_nextImps) {
@@ -1859,14 +1880,20 @@ namespace Shields {
                     if (!who.empty()) who += ", ";
                     who += (t != nullptr ? t->Name : key);
                 }
-                Announce(CutChat(std::format("Stage Queued: Farming.\n\nQueued Impostors : {}", who)));
+                AnnounceStage(CutChat(std::format("Stage Queued: Farm.\n\nQueued Impostors : {}", who)));
             }
             else if (WantsMeetingDrain(snap.size())) {
-                Announce(std::format("Stage Queued: Drain.\n\nMeetings: {}", (std::clamp)(State.ShieldsDrainMeetings, 1, 6)));
+                AnnounceStage(std::format("Stage Queued: Drain.\nMeetings: {}", (std::clamp)(State.ShieldsDrainMeetings, 1, 6)));
             }
             else {
                 // a timed drain (no scripted meeting): the Drain Length setting is how long it runs, same value RoundLimit() uses
-                Announce(std::format("Stage Queued: Drain.\n\nDrain Timer: {}s", (int)(std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f)));
+                AnnounceStage(std::format("Stage Queued: Drain.\nDrain Timer: {}s", (int)(std::clamp)(State.ShieldsDrainTimer, kMinDrainSeconds, 600.f)));
+            }
+            // A waiting player who has no partner yet: told right behind the stage message (the chat's fast gap is 1s), and only every
+            // kPartnerMsgEvery rounds so it does not turn into spam. s_partnerNeed is refreshed by EvaluateStartInner on this very pass.
+            if (s_stage == Stage::Drain && s_partnerNeed > 0 && (s_round - s_partnerLastRound) >= kPartnerMsgEvery) {
+                s_partnerLastRound = s_round;
+                AnnouncePartnerWait(s_partnerNames, s_partnerNeed);
             }
         }
 
@@ -1878,7 +1905,9 @@ namespace Shields {
             for (const auto& p : snap)
                 if (!p.isHost) presentNonHost++;
             const int total = presentNonHost + 1;
-            const bool stable = (now - s_lastChangeAt) >= State.ShieldsLobbySettle;
+            // Once the Stage Queued countdown runs, a join / leave does not make the lobby "unsettled" again: the message is out, the
+            // countdown is not started over and nothing is sent twice.
+            const bool stable = s_stageQueueAt >= 0.f || (now - s_lastChangeAt) >= State.ShieldsLobbySettle;
 
             // Everybody who played the last round has to be back (up to the Auto Start timer), so a lobby of 6 starts again with the
             // same 6. Drained players are expected to leave, they are not waited for.
@@ -1889,9 +1918,13 @@ namespace Shields {
                 required++;
                 if (rt->Present) back++;
             }
-            const bool rosterWait = back < required && (now - s_roundEndedAt) <= WaitSeconds();
-            if (rosterWait) s_rosterBackAt = -1.f;                          // somebody is missing (again): the discussion time starts when they are back
-            else if (s_rosterBackAt < 0.f) s_rosterBackAt = now;
+            // Wait For Players counts from the moment the host is back in the lobby (FinishRound runs when inLobby). Its last
+            // kStageQueueLead seconds run side by side with the Stage Queued lead, like the discussion timer: the message goes out when 5s
+            // are left and the round starts when the timer is over (s_rosterDeadline joins s_timedHoldEnd in HoldReason).
+            const float rosterLeft = WaitSeconds() - (now - s_roundEndedAt);
+            const bool rosterMissing = back < required && rosterLeft > 0.f;
+            const bool rosterWait = rosterMissing && rosterLeft > kStageQueueLead && s_stageQueueAt < 0.f;
+            s_rosterDeadline = (rosterMissing && rosterLeft <= kStageQueueLead) ? s_roundEndedAt + WaitSeconds() : 0.f;
 
             if (presentNonHost == 0) {
                 s_nextImps.clear();
@@ -1944,6 +1977,15 @@ namespace Shields {
             // Force Drain: the players who hold XP are drained first, whoever is waiting for a turn (queued impostors included) has to wait
             const bool forceDrain = State.ShieldsForceDrain;
 
+            // Somebody waits for a turn but has no partner yet and the drain goes first: remembered here, announced by AnnounceStageQueued
+            // (one second after the stage message, every kPartnerMsgEvery rounds). Not with Force Drain: there nobody waits for a partner.
+            s_partnerNeed = 0;
+            s_partnerNames.clear();
+            if (!forceDrain && pendingCount > 0 && pendingCount < groupMin && drainCount > 0 && queuedCount == 0) {
+                s_partnerNeed = groupMin - pendingCount;
+                s_partnerNames = pendingNames;
+            }
+
             if (s_stage == Stage::Farm) {
                 if (forceDrain && drainCount > 0) {
                     s_nextImps.clear();
@@ -1985,10 +2027,6 @@ namespace Shields {
                     s_nextImps.clear();
                     s_stage = Stage::Drain;
                     s_drainStarted = true;
-                    if (!s_partnerWaitAnnounced) {
-                        s_partnerWaitAnnounced = true;
-                        AnnouncePartnerWait(pendingNames, groupMin - pendingCount);
-                    }
                     LOG_DEBUG(std::format("Shields: {} player(s) waiting for a turn, {} needed - draining first", pendingCount, groupMin));
                     s_status = std::format("Draining first: waiting for {} more player(s) to drain", groupMin - pendingCount);
                     return;
@@ -2056,7 +2094,7 @@ namespace Shields {
                     s_stageAnnounced = s_stage;
                     AnnounceStageQueued(snap);
                 }
-                const float left = kStageQueueLead - (now - s_stageQueueAt);
+                const float left = (std::max)(kStageQueueLead - (now - s_stageQueueAt), s_timedHoldEnd - now);
                 if (left > 0.f) {
                     s_wantStart = false;
                     s_status = std::format("Starting in {}s", (int)std::ceil(left));
@@ -2243,6 +2281,9 @@ namespace Shields {
             s_fellBack = false;
             s_wantStart = false;
             s_round++;
+            if (!s_keepAlive) s_stageMsgSent = false;
+            // a stage message that never got out must not show up after the round
+            s_chat.erase(std::remove_if(s_chat.begin(), s_chat.end(), [](const ChatItem& c) { return c.Stage; }), s_chat.end());
             s_phase = Phase::InRound;
             ReleaseTargets();
             s_roundImps = s_nextImps;   // fixed at the countdown, the roles were handed out from the same list
@@ -2751,6 +2792,13 @@ namespace Shields {
             if (State.ShieldsPaused) {
                 s_status = "Paused";
                 s_wantStart = false;
+                // A pause cancels a start countdown that was running: the Stage Queued message is stale by the time the pause is lifted
+                // (and a stale s_stageQueueAt would start the round with no lead at all). Once the pause is over the round is announced
+                // again - one time - at its own 5s lead. Nothing that was still waiting in the chat queue is sent on top of that.
+                s_stageQueueAt = -1.f;
+                s_stageNotReadySince = -1.f;
+                s_stageMsgSent = false;
+                s_chat.erase(std::remove_if(s_chat.begin(), s_chat.end(), [](const ChatItem& c) { return c.Stage; }), s_chat.end());
                 if (!s_frozen.empty()) ReleaseFreeze();   // a paused automation does not keep anybody frozen
                 VentBlock(false);
                 if (!inGame) s_phase = Phase::Idle;

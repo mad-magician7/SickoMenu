@@ -960,6 +960,8 @@ public:
 
     std::vector<std::string> WhitelistFriendCodes = {};
     std::vector<std::string> BlacklistFriendCodes = {};
+    struct PlayerNote { std::string Name; std::string Note; };
+    std::map<std::string, PlayerNote> PlayerNotes = {};   // friend code -> the name the player had when the note was saved + the note (why he was whitelisted / blacklisted ...), Players tab > Info
 
     std::vector<std::string> LockedNames = {};
 
