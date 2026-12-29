@@ -389,6 +389,12 @@ void Settings::Load() {
         JSON_TRYGET("GlitchSearchGameSeconds", this->GlitchSearchGameSeconds);
         JSON_TRYGET("GlitchSearchCheckDelay", this->GlitchSearchCheckDelay);
         JSON_TRYGET("GlitchSearchLobbyGap", this->GlitchSearchLobbyGap);
+        JSON_TRYGET("LevelFarmKillFrames", this->LevelFarmKillFrames);
+        JSON_TRYGET("LevelFarmEndDelay", this->LevelFarmEndDelay);
+        JSON_TRYGET("LevelFarmDrainSeconds", this->LevelFarmDrainSeconds);
+        JSON_TRYGET("LevelFarmMaxRounds", this->LevelFarmMaxRounds);
+        JSON_TRYGET("LevelFarmLaunchDelay", this->LevelFarmLaunchDelay);
+        JSON_TRYGET("AutoLevelFarmStartDelay", this->AutoLevelFarmStartDelay);
         JSON_TRYGET("GlitchSearchAddToServerList", this->GlitchSearchAddToServerList);
         JSON_TRYGET("GlitchSearchStopOnFind", this->GlitchSearchStopOnFind);
         JSON_TRYGET("GlitchSearchAddToRotation", this->GlitchSearchAddToRotation);
@@ -1210,6 +1216,12 @@ void Settings::Save() {
                 { "GlitchSearchGameSeconds", this->GlitchSearchGameSeconds },
                 { "GlitchSearchCheckDelay", this->GlitchSearchCheckDelay },
                 { "GlitchSearchLobbyGap", this->GlitchSearchLobbyGap },
+                { "LevelFarmKillFrames", this->LevelFarmKillFrames },
+                { "LevelFarmEndDelay", this->LevelFarmEndDelay },
+                { "LevelFarmDrainSeconds", this->LevelFarmDrainSeconds },
+                { "LevelFarmMaxRounds", this->LevelFarmMaxRounds },
+                { "LevelFarmLaunchDelay", this->LevelFarmLaunchDelay },
+                { "AutoLevelFarmStartDelay", this->AutoLevelFarmStartDelay },
                 { "GlitchSearchAddToServerList", this->GlitchSearchAddToServerList },
                 { "GlitchSearchStopOnFind", this->GlitchSearchStopOnFind },
                 { "GlitchSearchAddToRotation", this->GlitchSearchAddToRotation },

@@ -445,7 +445,6 @@ void dVersionShower_Start(VersionShower* __this, MethodInfo* method) {
 
 void dPingTracker_Update(PingTracker* __this, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dPingTracker_Update executed", false);
-    if (FastDrainRejoining()) { app::PingTracker_Update(__this, method); return; } // HUD is being rebuilt by the fast-drain rejoin
     __this->fields.gamePos.x = 0.f, __this->fields.lobbyPos.x = 0.f; // Make the PingTracker actually look centered
     bool isFreeplay = ((InnerNetClient*)(*Game::pAmongUsClient))->fields.NetworkMode == NetworkModes__Enum::FreePlay;
     app::PingTracker_Update(__this, method);

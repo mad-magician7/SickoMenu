@@ -58,56 +58,10 @@ static float    s_menuSettle = 0.f;
 static uint32_t s_settleDisconnectSeen = 0;
 static int      s_createInterrupts = 0;       // consecutive creates cut short by a disconnect on the same server
 
-// ===================================================================================
-//  Fast drain: quick cycles that never load the round (modelled on SkyMenu's "Fast drain 3").
-//    start  -> the server's StartGame message is swallowed (no ship, no intro, no roles)
-//           -> we send the EndGame message ourselves
-//           -> the server's EndGame is let through, but AmongUsClient::OnGameEnd is skipped (no end screen)
-//           -> JoinGame() puts us straight back into the lobby.
-//  Only meant for the glitched farm servers. Set kFastDrain to false for the normal quick cycle.
-//  Stages: 0 idle | 1 start sent, waiting for the server's StartGame | 2 EndGame sent, waiting for the
-//  server's EndGame | 3 EndGame received, rejoining the lobby.
-// ===================================================================================
-static constexpr bool  kFastDrain = true;
-static constexpr float kFastStepTimeout = 3.f;   // watchdog for each network step (not a delay)
-static constexpr float kFastJoinGrace = 0.f;     // lobby must stay ready this long after the rejoin (was 0.08; 0 = finish the cycle the moment the rejoin is done)
-static constexpr bool  kFastChainCycles = true;  // finish a cycle and start the next one in the SAME frame (was 2 idle frames, ~0.034s per cycle)
-static constexpr bool  kFastPipelineEnd = true;  // send EndGame right behind StartGame instead of waiting for the StartGame echo (saves one round trip per cycle).
-// Switches itself off for the session if the server doesn't answer it or kicks us for it.
-static constexpr int   kFastDrainFps = 1000;     // frame cap while draining (State.GameFPS = 60 made every step of a cycle wait for the next 16.7ms frame)
-static constexpr bool  kFastQuietLog = true;     // while draining, only important debug lines are written (the logger reopened the log file for each of ~40 lines per cycle)
-static constexpr float kFastJoinTimeout = 8.f;   // watchdog for the whole rejoin
-static constexpr int   kFastMaxFails = 3;        // this many failed fast cycles in a row -> normal quick cycle
+// Drain rounds are normal rounds: start the game, end it after the Drain round length setting (counted from when the host has spawned in), Play Again, repeat.
+static constexpr float kDrainLoadTimeout = 20.f;     // the 30s start this long after the game did at the latest (spawn never reported)
+static float s_drainSinceSpawn = 0.f;
 
-static int   s_fastStage = 0;
-static float s_fastSince = 0.f;       // realtime the current stage was entered
-static float s_fastCycleStart = 0.f;  // realtime the cycle was armed
-static bool  s_fastFailed = false;    // something threw inside the message hook
-static bool  s_fastRejoin = false;    // OnGameEnd was skipped -> JoinGame is due
-static bool  s_fastJoinSent = false;
-static float s_fastJoinAt = -1.f;
-static float s_fastLobbyAt = -1.f;    // realtime the lobby became ready after the rejoin
-static int   s_fastFails = 0;
-static bool  s_fastDisabled = false;
-static int   s_fastRounds = 0;
-
-// The server only pays a level to players it saw load the round scene. Skipping the OnlineGame reload also skips the messages
-// the game sends once that scene is loaded (GameData/SceneChange "OnlineGame", then GameData/Ready), so after a skipped reload we
-// send them ourselves (FastDrainSendSceneMessages). If the grants still come back null, the skip is switched off again.
-static constexpr bool kFastPreferGameSend = true;    // call the game's own SendSceneChange(string) if it can be found (valid packet by construction)
-static constexpr bool kFastSendSceneChange = true;   // hand-built fallback: GameData(5) / SceneChange(6): clientId, "OnlineGame"
-static constexpr bool kFastSendReady = false;        // hand-built Ready(7) got us kicked (reason 10, Hacking) together with SceneChange - keep OFF
-static constexpr int  kFastMaxNullGrants = 2;        // this many null XpGrantResults in a row after skipped reloads -> reload the scene again
-static bool s_fastSceneSent = false;                 // scene messages already sent for the CURRENT rejoin
-static constexpr bool kFastFirstRoundEnd = true;     // the kill round's own end skips the end screen too: EndGame -> swallow OnGameEnd -> JoinGame -> normal scene reload -> lobby
-static bool s_fastFirstRound = false;                // the current fast end belongs to the kill round (not to a drain cycle)
-static bool s_firstEndDisabled = false;              // a fast first-round end failed once: normal end screen for the rest of the session
-static bool s_fastPrevSkipped = false;               // the rejoin that led into the CURRENT cycle skipped the scene reload
-static int  s_fastNullGrants = 0;                    // consecutive null grants that followed a skipped reload
-static bool s_fastPipelined = false;                 // the CURRENT cycle sent EndGame behind StartGame (kFastPipelineEnd)
-static bool s_fastStartSwallowed = false;            // ... and its StartGame echo has been swallowed already
-static bool s_fastPipelineUsed = false;              // at least one pipelined cycle ran in this session
-static bool s_fastPipelineDisabled = false;          // a pipelined cycle timed out / got us kicked: back to waiting for the StartGame echo
 // ===================================================================================
 //  Quick-drain level tracking
 // ===================================================================================
@@ -128,24 +82,20 @@ int FarmEstimatedLevel() { return -1; }
 //   800 frames 45.0 | 1500 frames 44.7 (6 runs) | 1800 frames 42.5 | 2500 frames 38.1 | 300 frames + 15s 22
 // An end delay of 0 pays ~nothing at any kill count, so never go below 5s. XP grows ~quadratically with the kills but every
 // level costs more than the last, so 800-1500 frames is the flat top of the curve and the 99-level cap is not worth chasing.
-static constexpr float kEndDelayDefault = 1.f;         // end delay before the round ends (do not remove it entirely it pays nothing)
 // ANTICHEAT: the server kicked us (reason 10, Hacking) in 5 of 11 lobbies, always once a lobby had paid 51 to 69 levels (never earlier;
 // 6 lobbies that paid 73 got through, so it is a chance that grows with the levels, not a hard line). A recording of this farm stopped at
 // level 50 too. So a lobby now pays about 50 levels: the first round pays level 1, then kLobbyCapHard fast cycles pay one level each,
 // and the kill round is shortened so its xp pool buys just a little more than that (50 levels cost 33.5k xp, 1500 frames paid 93k).
-static constexpr int   kDefaultKillFrames = 925;      // kill frames of every farm round (40 packed RPCs per frame at 15 players); 1500 paid 93k xp = 73 levels
 static constexpr bool  kCapFollowsPool = true;         // fast cycles per lobby = levels the xp pool buys (real cost table below)
-static constexpr int   kLobbyCapFallback = 52;         // cycles per lobby until the pool is known (49 fast cycles + the first round = level 50)
 static constexpr int   kLobbyLevelMax = 99;            // the grant reports max 99: nothing past this is ever paid
-static constexpr int   kLobbyCapHard = 52;             // hard cap: counted fast cycles per lobby (49 + the first round's own level = 50 levels, see ANTICHEAT above)
 static constexpr double kMinLobbySeconds = 60.0;       // lobbies shorter than this are scored as if they took this long; 0 = off
 static constexpr bool  kStopWhenPoolEmpty = true;      // leave as soon as a cycle's grant says "not levelled up"
 // ---- Game tab status line: Rounds | Cycles | Levels Gained | Time ----
 int       g_farmLevelsGained = 0;      // levels the server paid since the farm was switched on (every grant that levelled up)
 double    g_farmSince = -1.0;          // realtime the farm was switched on
 int g_farmPlannedFrames = 0;                           // kill frames the current farm round started with (read by the host tab kill counter)
-static int   FarmKillFrames() { return kDefaultKillFrames; }
-static float FarmEndDelay() { return kEndDelayDefault; }
+static int   FarmKillFrames() { return std::clamp(State.LevelFarmKillFrames, 1, 20000); }
+static float FarmEndDelay() { return std::clamp(State.LevelFarmEndDelay, 0.5f, 60.f); }   // a round ended right away pays nothing
 
 static bool ReadSavedStats(uint32_t& lvl, uint32_t& xp, uint32_t& next) {
     try {
@@ -437,13 +387,14 @@ static void CalcOnStatsChanged(uint32_t pl, uint32_t l, uint32_t px, uint32_t x,
 // Quick cycles to run in this lobby. The first round pays level 1 itself, every later level costs one cycle.
 // Real cost table: a pool buys a known number of levels, anything past that is wasted time (and past 99 is never paid).
 static int FarmLobbyCap() {
+    const int maxRounds = std::clamp(State.LevelFarmMaxRounds, 1, kLobbyLevelMax);
     if (kCapFollowsPool && s_calc.havePool) {
         if (s_calc.poolEmpty) return 0;     // the server said "not levelled up" - nothing left to buy
         // the cycle counter counts every EndGame grant including the first round, so the target is the number of levels the pool buys
         const int cycles = PoolLevels((double)s_calc.poolXp);
-        return cycles < 1 ? 1 : (cycles > kLobbyCapHard ? kLobbyCapHard : cycles);
+        return cycles < 1 ? 1 : (cycles > maxRounds ? maxRounds : cycles);
     }
-    return kLobbyCapFallback;
+    return maxRounds;
 }
 
 static void CalcReport(const char* why, bool completed) {
@@ -514,10 +465,6 @@ static void StatsWatch() {
     }
 }
 
-
-// Timing of the current cycle (realtime seconds) - only for the per-cycle breakdown in the log.
-static float s_fastTStartMsg = 0.f, s_fastTEndMsg = 0.f, s_fastTJoin = 0.f, s_fastTLobby = 0.f;
-static float s_fastLastDone = -1.f;         // realtime the previous cycle finished
 
 // ---- [DRAINDIAG] why do drain cycles get slower? (the rejoin took 0.21s on cycle 1 and 0.41s on cycle 70 in the logs) ----
 // Every kDrainDiagEvery cycles: managed heap size, player count and the size of every list / set / queue / array the client keeps.
@@ -656,497 +603,6 @@ static void PruneDisconnectHandlers(int cycle) {
     catch (...) { s_pruneBroken = true; LOG_DEBUG("[DRAINFIX] exception - prune switched off"); }
 }
 
-// ===================================================================================
-//  Fast drain without the scene reload: skip the OnlineGame reload and re-link the local player
-// ===================================================================================
-// Every rejoin used to reload the OnlineGame scene (100-117 ms frame stall + every lobby object destroyed and rebuilt). With the
-// reload skipped the scene and its objects (local PlayerControl, GameData, LobbyBehaviour, GameManager ...) stay alive and are reused.
-// What the reload also did: OnGameJoined rebuilds OUR OWN ClientData blank (InScene / IsReady false, Character null), and the scene
-// load + player spawn is what filled it in again. AmongUsClient::KickNotJoinedPlayers runs right before every StartGame and kicks
-// every client that is "not in the scene" - with nothing to refill it, that was us (server msg tag 11 -> disconnect reason 10, Hacking).
-// So after the rejoin we point our own ClientData at the player that is still alive. Everything is logged with the [RELINK] tag.
-// The reload also made the game tell the SERVER that we are in the OnlineGame scene (GameData SceneChange + Ready). The server only
-// pays out players it saw do that: without it every EndGame after the first skipped reload arrived with a null XpGrantResult
-// (6 byte message instead of ~77). So after the rejoin we send those messages ourselves - logged with the [SCENEMSG] tag.
-// Safety net: kFastMaxNullGrants null grants in a row after skipped reloads -> s_fastSkipDisabled (the scene is reloaded normally).
-//   kFastSkipSceneReload = false -> old behaviour (reload on every rejoin).
-//   s_fastSkipDisabled           -> runtime switch: set when a skipped reload ends in a Hacking disconnect (reload normally from then on).
-static constexpr bool kFastSkipSceneReload = true;
-static bool s_fastSkipDisabled = false;
-static bool s_fastSkipUsed = false;       // at least one reload has been skipped in this session
-static bool s_fastSkipOffByNull = false;  // s_fastSkipDisabled was set by the null-grant safety net (per lobby), not by a Hacking kick (whole session)
-static bool s_fastSkipped = false;        // the reload of the CURRENT rejoin was skipped
-static bool s_fastRelinked = false;       // our ClientData has been re-linked after the CURRENT rejoin finished
-
-// Raw field access by name (offset based), so it works whatever the exact struct layout of this game build is.
-template <typename T>
-static bool RelinkRead(Il2CppObject* o, const char* name, T& out) {
-    if (o == nullptr) return false;
-    FieldInfo* f = il2cpp_class_get_field_from_name((Il2CppClass*)o->klass, name);
-    if (f == nullptr) return false;
-    out = *(T*)((uint8_t*)o + il2cpp_field_get_offset(f));
-    return true;
-}
-template <typename T>
-static bool RelinkWrite(Il2CppObject* o, const char* name, T value) {
-    if (o == nullptr) return false;
-    FieldInfo* f = il2cpp_class_get_field_from_name((Il2CppClass*)o->klass, name);
-    if (f == nullptr) return false;
-    *(T*)((uint8_t*)o + il2cpp_field_get_offset(f)) = value;
-    return true;
-}
-
-// Our own entry in the client's allClients list, nullptr when it is not there (yet).
-static Il2CppObject* RelinkFindOwnClient(int32_t myId) {
-    Il2CppObject* client = (Il2CppObject*)(*Game::pAmongUsClient);
-    Il2CppObject* list = nullptr;
-    if (!RelinkRead(client, "allClients", list) || list == nullptr) return nullptr;
-    int32_t n = 0;
-    Il2CppObject* arr = nullptr;
-    if (!RelinkRead(list, "_size", n) || !RelinkRead(list, "_items", arr) || arr == nullptr || n <= 0 || n > 1000) return nullptr;
-    Il2CppObject** items = (Il2CppObject**)((uint8_t*)arr + 0x20);   // Il2CppArray: data starts at +0x20
-    for (int32_t i = 0; i < n; ++i) {
-        int32_t id = -1;
-        if (items[i] != nullptr && RelinkRead(items[i], "Id", id) && id == myId) return items[i];
-    }
-    return nullptr;
-}
-
-// fix = false: only log the state. fix = true: also re-link. Returns true when our ClientData exists (and, with fix, is linked).
-static bool FastDrainReconnectSelf(const char* where, bool fix) {
-    try {
-        if (*Game::pAmongUsClient == nullptr) return false;
-        PlayerControl* local = *Game::pLocalPlayer;
-        const bool localAlive = local != nullptr && Object_1_IsNotNull((Object_1*)local);
-        const int32_t myId = (*Game::pAmongUsClient)->fields._.ClientId;
-        Il2CppObject* cd = RelinkFindOwnClient(myId);
-        if (cd == nullptr) {
-            LOG_DEBUG(std::format("[RELINK] {}: no ClientData for our client id {} yet", where, myId));
-            return false;
-        }
-        bool inScene = false, ready = false, creating = false;
-        PlayerControl* character = nullptr;
-        int32_t owner = -1;
-        RelinkRead(cd, "InScene", inScene);
-        RelinkRead(cd, "IsReady", ready);
-        RelinkRead(cd, "IsBeingCreated", creating);
-        RelinkRead(cd, "Character", character);
-        if (localAlive) RelinkRead((Il2CppObject*)local, "OwnerId", owner);
-        LOG_DEBUG(std::format("[RELINK] {}: own client {} | InScene={} IsReady={} IsBeingCreated={} Character={} | local player {} alive={} owner={}",
-            where, myId, (int)inScene, (int)ready, (int)creating, (void*)character, (void*)local, (int)localAlive, owner));
-        if (!fix) return true;
-        if (!localAlive) {
-            LOG_DEBUG("[RELINK] the local player object is gone - nothing to re-link");
-            return false;
-        }
-        bool changed = false;
-        if (!inScene) { RelinkWrite<bool>(cd, "InScene", true); changed = true; }
-        if (!ready) { RelinkWrite<bool>(cd, "IsReady", true); changed = true; }
-        if (creating) { RelinkWrite<bool>(cd, "IsBeingCreated", false); changed = true; }
-        if (character != local) { RelinkWrite<PlayerControl*>(cd, "Character", local); changed = true; }
-        if (owner != myId) {
-            // the player objects still belong to the client id we had before the rejoin
-            RelinkWrite<int32_t>((Il2CppObject*)local, "OwnerId", myId);
-            Il2CppObject* phys = nullptr;
-            if (RelinkRead((Il2CppObject*)local, "MyPhysics", phys)) RelinkWrite<int32_t>(phys, "OwnerId", myId);
-            Il2CppObject* net = nullptr;
-            if (RelinkRead((Il2CppObject*)local, "NetTransform", net)) RelinkWrite<int32_t>(net, "OwnerId", myId);
-            changed = true;
-        }
-        if (changed) LOG_DEBUG(std::format("[RELINK] {}: own client {} re-linked to the local player {}", where, myId, (void*)local));
-        return true;
-    }
-    catch (...) {
-        LOG_DEBUG("[RELINK] exception while re-linking the local player");
-        return false;
-    }
-}
-
-// Finds a method by name on the object's class or any parent class (il2cpp_class_get_method_from_name only looks at one class).
-static const MethodInfo* FastFindMethod(Il2CppObject* o, const char* name, int argc) {
-    for (Il2CppClass* k = (Il2CppClass*)o->klass; k != nullptr; k = il2cpp_class_get_parent(k)) {
-        const MethodInfo* m = il2cpp_class_get_method_from_name(k, name, argc);
-        if (m != nullptr) return m;
-    }
-    return nullptr;
-}
-
-// One-shot, logged with [DISCOVER]: which scene / ready / spawn related methods does this game build have on AmongUsClient and
-// its parents (InnerNetClient ...)? Shows the exact names + parameter counts to call instead of building packets by hand.
-static void FastDrainDiscover() {
-    static bool done = false;
-    if (done) return;
-    done = true;
-    try {
-        if (*Game::pAmongUsClient == nullptr) return;
-        Il2CppObject* o = (Il2CppObject*)(*Game::pAmongUsClient);
-        static const char* const kWords[] = { "Scene", "Ready", "CreatePlayer", "Spawn", "SendClient", "OnPlayerChanged", "JoinedGame" };
-        for (Il2CppClass* k = (Il2CppClass*)o->klass; k != nullptr; k = il2cpp_class_get_parent(k)) {
-            const char* kn = il2cpp_class_get_name(k);
-            if (kn != nullptr && (!strcmp(kn, "MonoBehaviour") || !strcmp(kn, "Behaviour") || !strcmp(kn, "Component") || !strcmp(kn, "Object"))) break;
-            void* it = nullptr;
-            while (const MethodInfo* m = il2cpp_class_get_methods(k, &it)) {
-                const char* mn = il2cpp_method_get_name(m);
-                if (mn == nullptr) continue;
-                bool hit = false;
-                for (const char* w : kWords) if (strstr(mn, w) != nullptr) { hit = true; break; }
-                if (!hit) continue;
-                const Il2CppType* rt = il2cpp_method_get_return_type(m);
-                LOG_DEBUG(std::format("[DISCOVER] {}::{} (params {}, returns type {})", kn != nullptr ? kn : "?", mn,
-                    (int)il2cpp_method_get_param_count(m), rt != nullptr ? il2cpp_type_get_type(rt) : -1));
-            }
-        }
-    }
-    catch (...) { LOG_DEBUG("[DISCOVER] exception"); }
-}
-
-// Tells the server we are in the OnlineGame scene, which the skipped reload would have done (see the block above).
-// 1) the game's own InnerNetClient.SendSceneChange(string), when it exists and is a plain void method (it builds a valid packet itself);
-// 2) otherwise a hand-built GameData(5) { GameId, SceneChange(6) { packed clientId, "OnlineGame" } } (+ Ready(7) when kFastSendReady).
-static bool FastDrainSendSceneMessages(const char* where) {
-    try {
-        if (*Game::pAmongUsClient == nullptr) return false;
-        FastDrainDiscover();
-        InnerNetClient* client = (InnerNetClient*)(*Game::pAmongUsClient);
-        const int32_t gameId = (*Game::pAmongUsClient)->fields._.GameId;
-        const int32_t myId = (*Game::pAmongUsClient)->fields._.ClientId;
-
-        if (kFastPreferGameSend) {
-            const MethodInfo* m = FastFindMethod((Il2CppObject*)client, "SendSceneChange", 1);
-            if (m != nullptr) {
-                const Il2CppType* rt = il2cpp_method_get_return_type(m);
-                if (rt != nullptr && il2cpp_type_get_type(rt) == 0x01 /* void */) {
-                    String* scene = convert_to_string("OnlineGame");
-                    void* args[1] = { scene };
-                    Il2CppException* exc = nullptr;
-                    il2cpp_runtime_invoke(m, client, args, &exc);
-                    if (exc == nullptr) {
-                        LOG_DEBUG(std::format("[SCENEMSG] {}: the game's own SendSceneChange(\"OnlineGame\") called for client {} (game {})", where, myId, gameId));
-                        return true;
-                    }
-                    LOG_DEBUG("[SCENEMSG] the game's own SendSceneChange threw - falling back to the hand-built message");
-                }
-                else LOG_DEBUG("[SCENEMSG] SendSceneChange exists but does not return void (coroutine?) - falling back to the hand-built message");
-            }
-            else LOG_DEBUG("[SCENEMSG] no SendSceneChange(string) on the client - using the hand-built message (see the [DISCOVER] lines for the real names)");
-        }
-
-        if (!kFastSendSceneChange && !kFastSendReady) return false;
-        auto writer = MessageWriter_Get(SendOption__Enum::Reliable, NULL);
-        MessageWriter_StartMessage(writer, 5, NULL);                       // GameData
-        MessageWriter_WriteInt32(writer, gameId, NULL);
-        if (kFastSendSceneChange) {
-            MessageWriter_StartMessage(writer, 6, NULL);                   // SceneChange
-            MessageWriter_WritePacked(writer, myId, NULL);
-            MessageWriter_WriteString(writer, convert_to_string("OnlineGame"), NULL);
-            MessageWriter_EndMessage(writer, NULL);
-        }
-        if (kFastSendReady) {
-            MessageWriter_StartMessage(writer, 7, NULL);                   // Ready
-            MessageWriter_WritePacked(writer, myId, NULL);
-            MessageWriter_EndMessage(writer, NULL);
-        }
-        MessageWriter_EndMessage(writer, NULL);
-        InnerNetClient_SendOrDisconnect(client, writer, NULL);
-        MessageWriter_Recycle(writer, NULL);
-        LOG_DEBUG(std::format("[SCENEMSG] {}: sent hand-built GameData{}{} for client {} (game {})", where,
-            kFastSendSceneChange ? " SceneChange(\"OnlineGame\")" : "", kFastSendReady ? " Ready" : "", myId, gameId));
-        return true;
-    }
-    catch (...) {
-        LOG_DEBUG("[SCENEMSG] exception while sending the scene messages");
-        return false;
-    }
-}
-
-// Safety net, called with what LogXpGrant saw at every OnGameEnd. Only fast cycles whose rejoin skipped the scene reload count.
-static void FastDrainNoteGrant(int grantState) {
-    if (grantState < 0 || !State.AutoLevelFarmActive || s_fastStage != 3) return;
-    if (grantState == 1) {
-        if (s_fastNullGrants != 0) LOG_DEBUG("[SCENEMSG] the server paid again - null grant streak reset");
-        s_fastNullGrants = 0;
-        return;
-    }
-    if (!kFastSkipSceneReload || s_fastSkipDisabled || !s_fastPrevSkipped) return;
-    s_fastNullGrants++;
-    LOG_DEBUG(std::format("[SCENEMSG] null XpGrantResult after a skipped scene reload ({} in a row, limit {})", s_fastNullGrants, kFastMaxNullGrants));
-    if (s_fastNullGrants >= kFastMaxNullGrants) {
-        s_fastSkipDisabled = true;
-        s_fastSkipOffByNull = true;
-        LOG_DEBUG("[SCENEMSG] the server is not paying with the scene reload skipped - reloading the scene normally for the rest of THIS lobby");
-    }
-}
-
-static void FastDrainEnter(int stage) {
-    LOG_DEBUG(std::format("FastDrain: stage {} -> {}", s_fastStage, stage));
-    s_fastStage = stage;
-    s_fastSince = Time_get_realtimeSinceStartup(NULL);
-}
-
-static void FastDrainReset() {
-    if (s_fastStage != 0)
-        LOG_DEBUG(std::format("FastDrain: reset (was stage {})", s_fastStage));
-    s_fastStage = 0;
-    s_fastFirstRound = false;
-    s_fastSkipped = false;
-    s_fastRelinked = false;
-    s_fastSceneSent = false;
-    s_fastPipelined = false;
-    s_fastStartSwallowed = false;
-    s_fastFailed = false;
-    s_fastRejoin = false;
-    s_fastJoinSent = false;
-    s_fastJoinAt = -1.f;
-    s_fastLobbyAt = -1.f;
-}
-
-// The kill round ends with the host's EndGame RPC. Instead of showing the end screen, treat that EndGame like a drain cycle's: stage 2 waits for
-// the server's EndGame echo, OnGameEnd is skipped, JoinGame brings us back. The real round's scene is still loaded, so THIS rejoin reloads the
-// lobby scene normally (the scene reload skip is only for drain cycles, whose lobby never left).
-static bool FastFirstRoundEndArm() {
-    if (!kFastFirstRoundEnd || s_firstEndDisabled || !kFastDrain || s_fastDisabled || s_fastStage != 0) return false;
-    if (!State.AutoLevelFarmActive || State.PanicMode || State.FarmEndIsQuickCycle) return false;
-    if (State.AutoLevelFarmPhase != Settings::LevelFarmAutoPhase::EndingFarmSequence) return false;
-    s_fastFailed = false; s_fastRejoin = false; s_fastJoinSent = false; s_fastJoinAt = -1.f; s_fastLobbyAt = -1.f;
-    s_fastSkipped = false; s_fastRelinked = false; s_fastSceneSent = false; s_fastPipelined = false; s_fastStartSwallowed = false;
-    s_fastFirstRound = true;
-    s_fastCycleStart = Time_get_realtimeSinceStartup(NULL);
-    s_fastTStartMsg = s_fastCycleStart;
-    LOG_DEBUG("FastDrain: the kill round's end is being sent - its end screen will be skipped");
-    FastDrainEnter(2);
-    return true;
-}
-
-static void FastDrainArm() {
-    s_fastSkipped = false;
-    s_fastRelinked = false;
-    s_fastSceneSent = false;
-    s_fastPipelined = false;
-    s_fastStartSwallowed = false;
-    s_fastFailed = false;
-    s_fastRejoin = false;
-    s_fastJoinSent = false;
-    s_fastJoinAt = -1.f;
-    s_fastLobbyAt = -1.f;
-    s_fastCycleStart = Time_get_realtimeSinceStartup(NULL);
-    if (s_fastLastDone >= 0.f)
-        LOG_DEBUG(std::format("FastDrain: armed ({:.3f}s after the last cycle finished) - the next StartGame message will be swallowed",
-            s_fastCycleStart - s_fastLastDone));
-    else
-        LOG_DEBUG("FastDrain: armed - the next StartGame message will be swallowed");
-    FastDrainEnter(1);
-}
-
-// Sends the host's EndGame message (reason ImpostorsByKill, no ad). Returns false when it threw.
-static bool FastDrainSendEndGame(InnerNetClient* client) {
-    try {
-        MessageWriter* w = InnerNetClient_StartEndGame(client, NULL);
-        MessageWriter_WriteByte(w, 3, NULL);        // GameOverReason::ImpostorsByKill
-        MessageWriter_WriteBoolean(w, false, NULL); // showAd
-        InnerNetClient_FinishEndGame(client, w, NULL);
-        return true;
-    }
-    catch (...) {
-        LOG_ERROR("FastDrain: exception while sending EndGame");
-        return false;
-    }
-}
-
-// kFastPipelineEnd: called right after StartGame was sent. The server handles our messages in order, so EndGame can follow at once;
-// the StartGame echo that comes back is swallowed in the message hook, the EndGame echo is handled as usual (stage 2 -> 3).
-static void FastDrainPipelineEnd() {
-    if (!kFastPipelineEnd || s_fastPipelineDisabled || *Game::pAmongUsClient == nullptr) return;
-    InnerNetClient* client = (InnerNetClient*)(*Game::pAmongUsClient);
-    if (!FastDrainSendEndGame(client)) { s_fastFailed = true; return; }
-    s_fastPipelined = true;
-    s_fastPipelineUsed = true;
-    s_fastStartSwallowed = false;
-    FastDrainEnter(2);
-}
-
-// Called from the InnerNetClient::HandleMessage hook. Returns true when the message was consumed
-// (it must NOT reach the game).
-static bool FastDrainOnMessage(InnerNetClient* client, MessageReader* reader) {
-    if (reader == nullptr) return false;
-    const uint8_t tag = reader->fields.Tag;
-    if (!State.AutoLevelFarmActive) {
-        // Farm is off: never touch a message. A stale stage would swallow a normal StartGame / EndGame.
-        if (s_fastStage != 0) FastDrainReset();
-        return false;
-    }
-    if (State.AutoLevelFarmActive && (tag == 2 || tag == 8))
-        LOG_DEBUG(std::format("HandleMessage: tag {} ({}), fast stage {}, farm phase {}",
-            (int)tag, tag == 2 ? "StartGame" : "EndGame", s_fastStage, (int)State.AutoLevelFarmPhase));
-    if (s_fastStage == 0) return false;
-
-    if (tag == 2 && s_fastStage == 2 && s_fastPipelined && !s_fastStartSwallowed) {
-        // Pipelined cycle: EndGame is already on its way, only the StartGame echo has to be kept away from the game.
-        s_fastStartSwallowed = true;
-        s_fastTStartMsg = Time_get_realtimeSinceStartup(NULL);
-        LOG_DEBUG(std::format("FastDrain: StartGame swallowed ({:.3f}s after the start was sent) - EndGame was already sent behind it",
-            s_fastTStartMsg - s_fastCycleStart));
-        return true;
-    }
-    if (tag == 2 && s_fastStage == 1) {
-        // The round is about to start. Don't let the game load it - end it right away instead.
-        s_fastTStartMsg = Time_get_realtimeSinceStartup(NULL);
-        LOG_DEBUG(std::format("FastDrain: StartGame swallowed ({:.3f}s after the start was sent) - sending EndGame instead",
-            s_fastTStartMsg - s_fastCycleStart));
-        if (FastDrainSendEndGame(client)) FastDrainEnter(2);
-        else s_fastFailed = true;
-        return true;
-    }
-    if (tag == 8 && s_fastStage == 2) {
-        // The server confirmed the end. Let the game process it; OnGameEnd is skipped by its own hook.
-        s_fastTEndMsg = Time_get_realtimeSinceStartup(NULL);
-        LOG_DEBUG(std::format("FastDrain: EndGame received ({:.3f}s after sending it) - end screen will be skipped",
-            s_fastTEndMsg - s_fastTStartMsg));
-        s_fastRejoin = false;
-        s_fastJoinSent = false;
-        s_fastLobbyAt = -1.f;
-        FastDrainEnter(3);
-        return false;
-    }
-    return false;
-}
-
-// Runs every frame from the farm while a fast cycle is active.
-// Returns 0 = still running, 1 = cycle finished (back in a ready lobby), -1 = failed.
-static int FastDrainTick() {
-    if (*Game::pAmongUsClient == nullptr) { LOG_DEBUG("FastDrain: no AmongUsClient"); return -1; }
-    InnerNetClient* client = (InnerNetClient*)(*Game::pAmongUsClient);
-    const float now = Time_get_realtimeSinceStartup(NULL);
-    const auto gs = (*Game::pAmongUsClient)->fields._.GameState;
-
-    if (s_fastFailed) { LOG_DEBUG("FastDrain: failing the cycle (message hook threw)"); return -1; }
-    if (gs == InnerNetClient_GameStates__Enum::NotJoined) {
-        LOG_DEBUG(std::format("FastDrain: connection lost in stage {}", s_fastStage));
-        return -1;
-    }
-
-    switch (s_fastStage) {
-    case 1:
-        if (Object_1_IsNotNull((Object_1*)*Game::pShipStatus)) {
-            LOG_DEBUG("FastDrain: the start message was not intercepted - a normal round loaded instead");
-            return -1;
-        }
-        if (now - s_fastSince > kFastStepTimeout) {
-            LOG_DEBUG(std::format("FastDrain: the server never confirmed the start (game state {})", (int)gs));
-            return -1;
-        }
-        break;
-
-    case 2:
-        if (now - s_fastSince > kFastStepTimeout) {
-            LOG_DEBUG(std::format("FastDrain: the server never confirmed the end (game state {})", (int)gs));
-            if (s_fastPipelined && !s_fastPipelineDisabled) {
-                s_fastPipelineDisabled = true;
-                LOG_DEBUG("FastDrain: the pipelined EndGame was not answered - EndGame waits for the StartGame echo again from now on");
-            }
-            return -1;
-        }
-        break;
-
-    case 3:
-        if (!s_fastJoinSent) {
-            if (s_fastRejoin && gs == InnerNetClient_GameStates__Enum::Ended) {
-                s_fastTJoin = now;
-                LOG_DEBUG(std::format("FastDrain: game state is Ended ({:.3f}s after the end message) - sending JoinGame", now - s_fastTEndMsg));
-                InnerNetClient_JoinGame(client, NULL);
-                s_fastJoinSent = true;
-                s_fastRejoin = false;
-                s_fastJoinAt = now;
-            }
-            else if (now - s_fastSince > kFastStepTimeout) {
-                LOG_DEBUG(std::format("FastDrain: no rejoin after the end (game state {}, OnGameEnd skipped {})",
-                    (int)gs, s_fastRejoin));
-                return -1;
-            }
-        }
-        else {
-            bool lobbyReady = gs == InnerNetClient_GameStates__Enum::Joined && IsInLobby()
-                && Object_1_IsNotNull((Object_1*)*Game::pLobbyBehaviour)
-                && Object_1_IsNull((Object_1*)*Game::pShipStatus);
-            if (lobbyReady && kFastSkipSceneReload) {
-                // No scene reload: the old lobby objects are still there, so 'ready' says nothing. Wait until OnGameJoined has finished
-                // (that is where the reload was requested), then re-link our own client to the player that is still alive.
-                if (s_diagJoinedAt < s_fastTJoin) lobbyReady = false;
-                else if (s_fastSkipped && !s_fastRelinked) s_fastRelinked = FastDrainReconnectSelf("rejoin finished", true);
-                if (s_fastSkipped && !s_fastRelinked) lobbyReady = false;
-                // The reload would have told the server we are in the scene - do it ourselves, once per rejoin, before the next StartGame.
-                if (lobbyReady && s_fastSkipped && !s_fastSceneSent) {
-                    s_fastSceneSent = true;
-                    FastDrainSendSceneMessages("rejoin finished");
-                }
-            }
-            if (lobbyReady) {
-                if (s_fastLobbyAt < 0.f) {
-                    s_fastLobbyAt = now;
-                    s_fastTLobby = now;
-                    LOG_DEBUG(std::format("FastDrain: back in the lobby ({:.3f}s after JoinGame)", now - s_fastTJoin));
-                }
-                if (now - s_fastLobbyAt >= kFastJoinGrace) {
-                    s_fastRounds++;
-                    s_fastFails = 0;
-                    LOG_DEBUG(std::format("FastDrain: cycle complete (round {}, {:.3f}s: start->StartGame {:.3f}, ->EndGame {:.3f}, ->JoinGame {:.3f}, ->lobby {:.3f}, grace {:.3f})",
-                        s_fastRounds, now - s_fastCycleStart, s_fastTStartMsg - s_fastCycleStart, s_fastTEndMsg - s_fastTStartMsg,
-                        s_fastTJoin - s_fastTEndMsg, s_fastTLobby - s_fastTJoin, now - s_fastTLobby));
-                    LOG_DEBUG(std::format("[DRAINDIAG] rejoin: OnGameJoined ran {:.3f}s after JoinGame, hook took {:.1f}ms (State.Save {:.1f}ms)",
-                        s_diagJoinedAt - s_fastTJoin, s_diagJoinedHookMs, s_diagSaveMs));
-                    s_fastLastDone = now;
-                    s_fastPrevSkipped = s_fastSkipped;   // the next EndGame's grant belongs to a lobby that was (or was not) re-entered without a reload
-                    FastDrainReset();
-                    State.MIG_ThemeChanged = true; // the rejoin rebuilt the lobby - make the match/player info refresh for it
-                    return 1;
-                }
-            }
-            else {
-                s_fastLobbyAt = -1.f;
-                if (now - s_fastJoinAt > kFastJoinTimeout) {
-                    LOG_DEBUG(std::format("FastDrain: the rejoin never completed (game state {})", (int)gs));
-                    return -1;
-                }
-            }
-        }
-        break;
-    }
-    return 0;
-}
-
-// Pause support: while the farm is paused mid-cycle the server messages still arrive (the message hook keeps running) but the
-// tick is frozen, so push the watchdogs forward - otherwise unpausing would find every step already "timed out".
-static void FastDrainHoldTimers() {
-    if (s_fastStage == 0) return;
-    const float now = Time_get_realtimeSinceStartup(NULL);
-    s_fastSince = now;
-    if (s_fastJoinSent) s_fastJoinAt = now;
-}
-
-// True while a fast cycle is rejoining the lobby (the lobby scene is being rebuilt underneath the game).
-// Cosmetic Update hooks check this and just call the original, instead of throwing every frame.
-bool FastDrainRejoining() { return s_fastStage == 3; }
-
-// Hook on SceneManager::LoadScene(string). While a fast cycle rejoins, the game's OnGameJoined asks for "OnlineGame" again: skip it
-// and reuse the scene that is loaded (see the block above FastDrainEnter). Every other scene load passes straight through.
-void dSceneManager_LoadScene(String* sceneName, MethodInfo* method) {
-    try {
-        if (State.AutoLevelFarmActive && !State.PanicMode && s_fastStage == 3) {
-            const std::string name = sceneName != nullptr ? convert_from_string(sceneName) : std::string();
-            const float since = s_fastJoinSent ? Time_get_realtimeSinceStartup(NULL) - s_fastTJoin : -1.f;
-            if (kFastSkipSceneReload && !s_fastSkipDisabled && !s_fastFirstRound && name == "OnlineGame") {
-                s_fastSkipped = true;
-                s_fastSkipUsed = true;
-                LOG_DEBUG(std::format("FastDrain: LoadScene(\"{}\") SKIPPED ({:.3f}s after JoinGame) - reusing the loaded scene", name, since));
-                FastDrainReconnectSelf("scene reload skipped", true);   // early pass; the tick repeats it once OnGameJoined is done
-                return;
-            }
-            LOG_DEBUG(std::format("FastDrain: LoadScene(\"{}\") during the rejoin ({:.3f}s after JoinGame) - passed through", name, since));
-        }
-    }
-    catch (...) {}
-    SceneManager_LoadScene(sceneName, method);
-}
-
 // A pasted "IP " with a trailing space makes an endpoint that never connects (create just hangs).
 static std::string TrimServerText(std::string t) {
     const char* ws = " \t\r\n";
@@ -1190,37 +646,10 @@ static bool FarmPhaseNeedsConnection(Settings::LevelFarmAutoPhase p) {
 // Called from the disconnect hooks.
 // A reason 10 kick this late in a lobby is the anticheat's volume limit (every kick seen so far came after 50+ paid levels, with the
 // pipelined drain AND with the plain reload method), not something the fast path did wrong - so it must not switch the fast path off.
-static constexpr int kKickIsVolumeLimitFrom = 30;      // fast cycles done in the lobby from which a reason 10 kick is not blamed on pipelining / the scene skip
-static float s_lastKickNoted = -100.f;
-
 static void NoteFarmDisconnect(DisconnectReasons__Enum reason) {
     s_disconnectEvents++;
-    if ((int)reason == 10) {
-        // The game reports one disconnect twice (DisconnectInternal + EnqueueDisconnect): the second report used to switch off the next feature too.
-        const float nowT = Time_get_realtimeSinceStartup(NULL);
-        const bool duplicate = (nowT - s_lastKickNoted) < 2.f;
-        s_lastKickNoted = nowT;
-        const int cyclesDone = State.AutoLevelFarmQuickCyclesDone;
-        if (duplicate) {
-            // same kick, already handled
-        }
-        else if (cyclesDone >= kKickIsVolumeLimitFrom) {
-            LOG_DEBUG(std::format("[ANTICHEAT] kicked (reason 10, Hacking) after {} fast cycles in this lobby (cap {}) - the per-lobby volume limit, not the fast path: pipelining and the scene skip stay ON",
-                cyclesDone, FarmLobbyCap()));
-        }
-        else if (s_fastPipelineUsed && !s_fastPipelineDisabled) {
-            s_fastPipelineDisabled = true;
-            LOG_DEBUG(std::format("[PIPELINE] disconnected with reason 10 (Hacking) after only {} fast cycles while pipelining EndGame behind StartGame - pipelining is OFF for the rest of this session", cyclesDone));
-        }
-        else if (s_fastSkipUsed && !s_fastSkipDisabled) {
-            s_fastSkipDisabled = true;
-            s_fastSkipOffByNull = false;
-            LOG_DEBUG(std::format("[RELINK] disconnected with reason 10 (Hacking) after only {} fast cycles with the scene reload skipped - reload skipping is OFF for the rest of this session", cyclesDone));
-        }
-    }
     const bool wasFarming = State.farmLoop || State.CurrentFarmEndPhase != Settings::FarmEndPhase::None;
     StopFarmRun();
-    FastDrainReset();
     if (wasFarming)
         LOG_DEBUG(std::format("Level farm stopped: disconnected (reason {})", (int)reason));
 
@@ -1376,10 +805,9 @@ static void FarmAccountWatchdog() {
 
 // ===================================================================================
 //  Auto-start Level Farm on launch: if enabled (checkbox in the menu), the farm turns itself on
-//  kAutoStartFarmDelay seconds after the process starts - no need to click it by hand after a
+//  "Auto-start delay" seconds after the process starts - no need to click it by hand after a
 //  crash/relaunch. Backed by its own flag file so it works without touching the main settings file.
 // ===================================================================================
-static constexpr float kAutoStartFarmDelay = 15.f;
 
 static std::filesystem::path AutoStartFarmFlagPath() {
     return getModulePath(NULL).parent_path() / "SickoMenu" / "auto-start-farm.flag";
@@ -1418,9 +846,10 @@ void SetAutoStartFarmEnabled(bool enabled) {
 static void AutoStartFarmTick() {
     static bool done = false;
     if (done || State.AutoLevelFarmActive || !AutoStartFarmEnabled()) return;
-    if (Time_get_realtimeSinceStartup(NULL) < kAutoStartFarmDelay) return;
+    const float launchDelay = (float)std::clamp(State.LevelFarmLaunchDelay, 5, 600);
+    if (Time_get_realtimeSinceStartup(NULL) < launchDelay) return;
     done = true;
-    LOG_DEBUG(std::format("Auto-start: enabling Auto Level Farm ({:.0f}s after launch)", kAutoStartFarmDelay));
+    LOG_DEBUG(std::format("Auto-start: enabling Auto Level Farm ({:.0f}s after launch)", launchDelay));
     State.AutoLevelFarmActive = true;
 }
 
@@ -1528,33 +957,7 @@ void RemoveExcessDisabledTasks(std::vector<TaskTypes__Enum> taskList) {
 
 }
 
-// True while the farm is only running fast drain cycles (back in the lobby after the real kill round, nothing else going on).
-static bool FastDrainPhaseActive() {
-    if (!kFastDrain || s_fastDisabled || !State.AutoLevelFarmActive || State.PanicMode) return false;
-    if (State.AutoLevelFarmQuickCyclesDone < 1) return false;
-    switch (State.AutoLevelFarmPhase) {
-    case Settings::LevelFarmAutoPhase::QuickStarting:
-    case Settings::LevelFarmAutoPhase::WaitingGameStart:
-    case Settings::LevelFarmAutoPhase::WaitingLobbyAfterPlayAgain:
-        return true;
-    default:
-        return false;
-    }
-}
-
-// Frame cap for this frame: raised while draining so a cycle step never waits for the next 60fps frame; the normal value otherwise.
-static int FarmTargetFps() {
-    if (FastDrainPhaseActive()) return kFastDrainFps;
-    return State.GameFPS > 10 ? State.GameFPS : 60;
-}
-
-// Mute the routine debug lines of a drain, except every 10th cycle and the first 3 of a lobby (important lines are always written, see logger.cpp).
-static bool FastDrainWantsQuietLog() {
-    return kFastQuietLog && FastDrainPhaseActive() && State.AutoLevelFarmQuickCyclesDone >= 3 && (State.AutoLevelFarmQuickCyclesDone % 10) != 0;
-}
-
 void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
-    Log.Quiet = FastDrainWantsQuietLog();
     if (State.ShowHookLogs) Log.HookDebug("Hook dInnerNetClient_Update executed", false);
     try {
         StatsWatch();
@@ -2223,13 +1626,6 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
             if (prevAutoLevelFarmActive && !State.AutoLevelFarmActive) {
                 // Switched off (button OR keybind): drop everything the farm was doing, so the game behaves normally again.
                 LOG_DEBUG("AutoLevelFarm: switched off - dropping the farm state");
-                if (s_fastStage == 3 && s_fastRejoin && !s_fastJoinSent && *Game::pAmongUsClient != nullptr
-                    && (*Game::pAmongUsClient)->fields._.GameState == InnerNetClient_GameStates__Enum::Ended) {
-                    // The end screen was skipped and the rejoin never happened - without it the client sits on a blank screen.
-                    LOG_DEBUG("AutoLevelFarm: switched off in the middle of a fast cycle - rejoining the lobby");
-                    InnerNetClient_JoinGame((InnerNetClient*)(*Game::pAmongUsClient), NULL);
-                }
-                FastDrainReset();
                 StopFarmRun();
                 State.rpcQueue = {};
                 State.AutoLevelFarmPhase = Settings::LevelFarmAutoPhase::Idle;
@@ -2244,9 +1640,6 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                 // wherever you are: main menu -> create a lobby, lobby -> start it, in a game -> farm in it.
                 LOG_DEBUG(std::format("AutoLevelFarm: switched on (scene {}, in lobby {}, in game {}, host {})",
                     State.CurrentScene, IsInLobby(), IsInGame(), IsHost()));
-                FastDrainReset();
-                s_fastPrevSkipped = false;
-                s_fastNullGrants = 0;
                 StopFarmRun();
                 State.AutoLevelFarmPhase = Settings::LevelFarmAutoPhase::Idle;
                 State.AutoLevelFarmPhaseTimer = 0.f;
@@ -2299,8 +1692,6 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                         State.AutoLevelFarmPhase == Settings::LevelFarmAutoPhase::CreatingLobby
                         || State.AutoLevelFarmPhase == Settings::LevelFarmAutoPhase::WaitingLobbyReady;
                     StopFarmRun();
-                    FastDrainReset();
-                    s_fastLastDone = -1.f;
                     State.CreateLobby = false;
                     s_farmLeaveRequested = false;
                     s_farmLeaveCountsAsRound = countsAsRound;
@@ -2375,19 +1766,9 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                     };
                 // Start the next cycle from the lobby.
                 auto quickCycleStart = [&]() {
-                    if (State.AutoLevelFarmQuickCyclesDone <= 1)
-                        LOG_DEBUG(std::format("[FASTSTATE] drain starts: kFastDrain {} fastDisabled {} fails {} | skip reload {} (off {}, by kick {}) | pipeline {} (off {}) | host {} scene {}",
-                            (int)kFastDrain, (int)s_fastDisabled, s_fastFails, (int)kFastSkipSceneReload, (int)s_fastSkipDisabled,
-                            (int)(s_fastSkipDisabled && !s_fastSkipOffByNull), (int)kFastPipelineEnd, (int)s_fastPipelineDisabled, (int)IsHost(), State.CurrentScene));
-                    if (kFastDrain && !s_fastDisabled && State.AutoLevelFarmQuickCyclesDone <= 3)
-                        FastDrainReconnectSelf("before KickNotJoinedPlayers", false);
                     AmongUsClient_KickNotJoinedPlayers(*Game::pAmongUsClient, NULL);
-                    if (kFastDrain && !s_fastDisabled) {
-                        LOG_DEBUG("AutoLevelFarm: fast quick cycle - starting without loading the round");
-                        FastDrainArm();
-                    }
                     InnerNetClient_SendStartGame((InnerNetClient*)(*Game::pAmongUsClient), NULL);
-                    if (kFastDrain && !s_fastDisabled) FastDrainPipelineEnd();
+                    s_drainSinceSpawn = 0.f;
                     advancePhase(Settings::LevelFarmAutoPhase::WaitingGameStart);
                     };
 
@@ -2400,7 +1781,6 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                     // paused, and skip the switch entirely so AutoLevelFarmQuickCyclesDone stays
                     // exactly where it is until unpaused.
                     State.AutoLevelFarmPhaseTimer = 0.f;
-                    FastDrainHoldTimers(); // a fast cycle's own watchdogs must not run out while paused either
                 }
                 else if (FarmPhaseNeedsConnection(State.AutoLevelFarmPhase) && !ClientConnected()) {
                     // We were dropped (or left) in the middle of a farm. The kill loop / end sequence was
@@ -2534,7 +1914,7 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                         if (State.CurrentFarmEndPhase != Settings::FarmEndPhase::None)
                             State.AutoLevelFarmPhaseTimer = 0.f; // the tuned end delay can be long - the 15s watchdog only counts after it
                         if (State.CurrentFarmEndPhase == Settings::FarmEndPhase::None)
-                            advancePhase(s_fastFirstRound ? Settings::LevelFarmAutoPhase::WaitingGameStart : Settings::LevelFarmAutoPhase::WaitingEndGameScreen);
+                            advancePhase(Settings::LevelFarmAutoPhase::WaitingEndGameScreen);
                         else if (timedOut) advancePhase(Settings::LevelFarmAutoPhase::WaitingEndGameScreen); // escape hatch
                         break;
 
@@ -2580,42 +1960,22 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                         break;
 
                     case Settings::LevelFarmAutoPhase::WaitingGameStart:
-                        if (s_fastStage != 0) {
-                            // Fast drain: the round never loads, so IsInGame() would never become true here.
-                            const int fastResult = FastDrainTick();
-                            if (fastResult > 0) {
-                                advancePhase(Settings::LevelFarmAutoPhase::WaitingLobbyAfterPlayAgain);
-                                if (kFastChainCycles && !State.AutoLevelFarmQuickPaused && IsInLobby()) {
-                                    // Same frame: count the finished cycle and start the next one (used to cost two idle frames).
-                                    quickCycleDone();
-                                    if (State.AutoLevelFarmPhase == Settings::LevelFarmAutoPhase::QuickStarting && IsInLobby())
-                                        quickCycleStart();
-                                }
-                            }
-                            else if (fastResult < 0 && s_fastFirstRound) {
-                                s_firstEndDisabled = true;
-                                LOG_DEBUG("AutoLevelFarm: the fast end of the kill round failed - the normal end screen is used from now on");
-                                beginLeave(false);
-                            }
-                            else if (fastResult < 0) {
-                                s_fastFails++;
-                                LOG_DEBUG(std::format("AutoLevelFarm: fast cycle failed ({}/{} in a row) - leaving this lobby", s_fastFails, kFastMaxFails));
-                                if (s_fastFails >= kFastMaxFails && !s_fastDisabled) {
-                                    s_fastDisabled = true;
-                                    LOG_DEBUG("AutoLevelFarm: fast drain disabled - normal quick cycles from now on");
-                                }
-                                beginLeave(false); // resets the fast state and starts over in a fresh lobby
-                            }
-                        }
-                        else if (IsInGame()) advancePhase(Settings::LevelFarmAutoPhase::QuickEnding);
+                        if (IsInGame()) advancePhase(Settings::LevelFarmAutoPhase::QuickEnding);
                         else if (timedOut) advancePhase(Settings::LevelFarmAutoPhase::QuickStarting);
                         break;
 
                     case Settings::LevelFarmAutoPhase::QuickEnding:
                         if (!IsInGame()) {
-                            advancePhase(Settings::LevelFarmAutoPhase::WaitingLobbyAfterPlayAgain);
+                            // the round ended by itself before the 30s: Play Again from its end screen (or carry on when already back)
+                            advancePhase(IsInLobby() ? Settings::LevelFarmAutoPhase::WaitingLobbyAfterPlayAgain
+                                : Settings::LevelFarmAutoPhase::WaitingEndGameScreen);
                             break;
                         }
+                        // loading does not count: the 30 seconds run from the moment the host has spawned in
+                        if (!(State.HasSpawnedIn && State.GameLoaded) && s_drainSinceSpawn == 0.f && State.AutoLevelFarmPhaseTimer < kDrainLoadTimeout)
+                            break;
+                        s_drainSinceSpawn += Time_get_deltaTime(NULL);
+                        if (s_drainSinceSpawn < (float)std::clamp(State.LevelFarmDrainSeconds, 5, 600)) break;
 
                         State.FarmEndIsQuickCycle = true;
                         State.CurrentFarmEndPhase = Settings::FarmEndPhase::SetRealRole;
@@ -2710,7 +2070,6 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
                     break;
                 case Settings::FarmEndPhase::EndGame:
                     if (State.FarmEndPhaseTimer >= endGameDelay) {
-                        FastFirstRoundEndArm();
                         State.rpcQueue.push(new RpcEndGame(GameOverReason__Enum::ImpostorsByKill));
                         State.CurrentFarmEndPhase = Settings::FarmEndPhase::None;
                     }
@@ -3840,7 +3199,7 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
     catch (...) {
         LOG_ERROR("Exception occurred in InnerNetClient_Update (InnerNetClient)");
     }
-    Application_set_targetFrameRate(FarmTargetFps(), NULL);
+    Application_set_targetFrameRate(State.GameFPS > 10 ? State.GameFPS : 60, NULL);
     InnerNetClient_Update(__this, method);
 
     if (!State.PanicMode) {
@@ -4139,20 +3498,6 @@ void dInnerNetClient_Update(InnerNetClient* __this, MethodInfo* method) {
 
 void dAmongUsClient_OnGameJoined(AmongUsClient* __this, String* gameIdString, MethodInfo* method) {
     const float diagT0 = Time_get_realtimeSinceStartup(NULL);
-    if (s_fastStage != 3) {
-        // Not a fast rejoin: a new lobby, or the rejoin after the real kill round. The scene is loaded for real and the game announces it
-        // itself, so the null-grant streak starts over - and so does every per-lobby fast-path switch: a failed cycle or a null-grant fallback
-        // in one lobby must not leave the next lobby on the slow path (only a Hacking kick keeps the skip off for the whole session).
-        s_fastPrevSkipped = false;
-        s_fastNullGrants = 0;
-        if (State.AutoLevelFarmActive && (s_fastDisabled || s_fastFails != 0 || (s_fastSkipDisabled && s_fastSkipOffByNull))) {
-            LOG_DEBUG(std::format("[FASTSTATE] new lobby: fast drain back on (was: fastDisabled {}, fails {}, skip off by null grants {})",
-                (int)s_fastDisabled, s_fastFails, (int)(s_fastSkipDisabled && s_fastSkipOffByNull)));
-            s_fastDisabled = false;
-            s_fastFails = 0;
-            if (s_fastSkipOffByNull) { s_fastSkipDisabled = false; s_fastSkipOffByNull = false; }
-        }
-    }
     if (State.ShowHookLogs) Log.HookDebug("Hook dAmongUsClient_OnGameJoined executed", false);
     try {
         State.AutoJoinLobby = false;
@@ -4187,7 +3532,7 @@ void dAmongUsClient_OnGameJoined(AmongUsClient* __this, String* gameIdString, Me
                 while ((int)State.LobbyHistory.size() > State.LobbyHistoryMaxStored)
                     State.LobbyHistory.pop_back();
                 const float diagSave0 = Time_get_realtimeSinceStartup(NULL);
-                if (!(State.AutoLevelFarmActive && s_fastStage == 3)) State.Save();   // a fast rejoin every ~0.2s: the history is saved on the next normal join
+                State.Save();
                 s_diagSaveMs = (Time_get_realtimeSinceStartup(NULL) - diagSave0) * 1000.f;
             }
             State.LobbyHostCache.clear();
@@ -4436,7 +3781,7 @@ void dCustomNetworkTransform_SnapTo(CustomNetworkTransform* __this, Vector2 posi
 void dAmongUsClient_OnGameEnd(AmongUsClient* __this, EndGameResult* endGameResult, MethodInfo* method) {
     if (State.ShowHookLogs) Log.HookDebug("Hook dAmongUsClient_OnGameEnd executed", false);
     StatsSnapshot("OnGameEnd (before the game applies the grant)");
-    FastDrainNoteGrant(LogXpGrant(endGameResult));
+    LogXpGrant(endGameResult);
     Shields::OnXpGrant(s_lastGrantedXp);   // Shields: a round that paid the host nothing is not counted
     try {
         if (*Game::pLocalPlayer != NULL && GetPlayerData(*Game::pLocalPlayer)->fields.RoleType == RoleTypes__Enum::Shapeshifter)
@@ -4504,13 +3849,6 @@ void dAmongUsClient_OnGameEnd(AmongUsClient* __this, EndGameResult* endGameResul
     catch (...) {
         LOG_ERROR("Exception occurred in AmongUsClient_OnGameEnd (InnerNetClient)");
     }
-    if (s_fastStage != 0 && !State.AutoLevelFarmActive) FastDrainReset(); // farm switched off: show the normal end screen
-    if (s_fastStage == 3) {
-        // Fast drain: don't show the end screen. The farm tick rejoins the lobby with JoinGame().
-        LOG_DEBUG("FastDrain: end screen skipped (AmongUsClient::OnGameEnd not run)");
-        s_fastRejoin = true;
-        return;
-    }
     AmongUsClient_OnGameEnd(__this, endGameResult, method);
 }
 
@@ -4568,12 +3906,6 @@ void dInnerNetClient_HandleMessage(InnerNetClient* __this, MessageReader* reader
                 (t == 9 || t > 16) ? "  <-- unusual tag" : ""));
     }
     catch (...) {}
-    try {
-        if (FastDrainOnMessage(__this, reader)) return; // consumed by the fast drain
-    }
-    catch (...) {
-        LOG_ERROR("Exception occurred in InnerNetClient_HandleMessage (FastDrain)");
-    }
     InnerNetClient_HandleMessage(__this, reader, sendOption, method);
 }
 

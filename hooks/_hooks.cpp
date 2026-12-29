@@ -394,7 +394,6 @@ void DetourInitilization() {
 	HOOKFUNC(InnerNetObjectCollection_TryAddNetObject);
 	HOOKFUNC(InnerNetClient_HandleMessage);
 
-	HOOKFUNC(SceneManager_LoadScene);
 
 	InstallIntroMoveNextHooks();
 	if (!HookFunction(&(PVOID&)oPresent, dPresent, "D3D_PRESENT_FUNCTION")) return;
@@ -638,7 +637,6 @@ void DetourUninitialization()
 	UNHOOKFUNC(InnerNetObjectCollection_TryAddNetObject);
 	UNHOOKFUNC(InnerNetClient_HandleMessage);
 
-	UNHOOKFUNC(SceneManager_LoadScene);
 
 	RemoveIntroMoveNextHooks();
 	if (DetourDetach(&(PVOID&)oPresent, dPresent) != 0) return;

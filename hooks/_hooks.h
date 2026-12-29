@@ -50,7 +50,6 @@ void dPlayerControl_CmdCheckRevertShapeshift(PlayerControl* __this, bool animate
 void dPlayerControl_ProtectPlayer(PlayerControl* __this, PlayerControl* target, int32_t colorId, MethodInfo* method);
 void dRenderer_set_enabled(Renderer* __this, bool value, MethodInfo* method);
 void dSceneManager_Internal_ActiveSceneChanged(Scene previousActiveScene, Scene newActiveScene, MethodInfo* method);
-void dSceneManager_LoadScene(String* sceneName, MethodInfo* method);
 void dShipStatus_OnEnable(ShipStatus* __this, MethodInfo* method);
 void dShipStatus_RpcUpdateSystem(ShipStatus* __this, SystemTypes__Enum systemType, int32_t amount, MethodInfo* method);
 void dShipStatus_RpcCloseDoorsOfType(ShipStatus* __this, SystemTypes__Enum type, MethodInfo* method);
@@ -248,8 +247,6 @@ void* dInnerNetClient_HandleGameDataInner(InnerNetClient* __this, MessageReader*
 bool dInnerNetObjectCollection_TryAddNetObject(InnerNetObjectCollection* __this, InnerNetObject* obj, MethodInfo* method);
 bool dPlayerControl_get_IsKillTimerEnabled(PlayerControl* __this, MethodInfo* method);
 
-// defined in InnerNetClient.cpp (Auto Level Farm / fast drain)
-bool FastDrainRejoining();   // true while a fast cycle is rejoining the lobby (lobby scene objects are being rebuilt)
 int FarmEstimatedLevel();    // level the farm expects the lobby to show right now, -1 = no estimate
 
 // defined in LobbyBehaviour.cpp

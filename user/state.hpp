@@ -904,6 +904,12 @@ public:
     int farmCount = 0;
     int farmDelay = 0;
     float AutoLevelFarmStartDelay = 0.f; // seconds to wait in-game before farming starts - tweak this to test timing theories
+    // Auto Level Farm settings (Game tab > Utils > Auto Level Farm)
+    int LevelFarmKillFrames = 925;      // kill frames of the farm round (every frame sends a burst of murder RPCs)
+    float LevelFarmEndDelay = 1.f;      // seconds between the last kill and the end of the farm round
+    int LevelFarmDrainSeconds = 30;     // length of a drain round, counted from when the host has spawned in
+    int LevelFarmMaxRounds = 52;        // most rounds per lobby before a new one is made
+    int LevelFarmLaunchDelay = 15;      // Auto-start: seconds after launch
     Settings()
     {
         Replay::Reset();

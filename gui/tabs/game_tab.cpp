@@ -961,7 +961,18 @@ namespace GameTab {
         }
 
         if (openUtils) {
-            {
+            // the hover text of the settings below (the bars you type in get it on the label next to the bar, not on the bar)
+            auto tip = [](const char* text) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text); };
+            auto tipLabel = [](const char* label, const char* text) {
+                ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(label);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
+                };
+            if (ImGui::CollapsingHeader("Auto Level Farm")) {
+                ImGui::Indent(8 * State.dpiScale);
+                const float dpi = State.dpiScale;
+                ImGui::PushID("levelFarm");   // the toggle has the same name as the header
                 if (ToggleButton("Auto Level Farm", &State.AutoLevelFarmActive)) {
                     if (!State.AutoLevelFarmActive)
                         State.AutoLevelFarmPhase = Settings::LevelFarmAutoPhase::Idle;
@@ -970,31 +981,62 @@ namespace GameTab {
                 ImGui::SameLine();
                 {
                     static bool autoStartFarmOnLaunch = AutoStartFarmEnabled();
-                    if (ToggleButton("Auto-start Level Farm 15s after launch", &autoStartFarmOnLaunch)) {
+                    if (ToggleButton("Auto-start Level Farm after launch", &autoStartFarmOnLaunch)) {
                         SetAutoStartFarmEnabled(autoStartFarmOnLaunch);
                     }
                 }
                 if (State.AutoLevelFarmActive) {
                     ImGui::Text("%s", FarmStatusLine().c_str());
                 }
-                ImGui::Dummy(ImVec2(0, 1) * State.dpiScale);
-            }
-            {
-                // Glitch Lobby Search: keeps creating lobbies (Lobbies Per Server on each server of the rotation list, then the next server), ends a
-                // game in each and reads the saved level AFTER it: level 1 = glitched lobby (saved), the real level back = normal lobby (left).
-                auto tip = [](const char* text) { if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text); };
-                // for the bars you type in: the hover text sits on the label text next to the bar, not on the bar
-                auto tipLabel = [](const char* label, const char* text) {
+                ImGui::Dummy(ImVec2(0, 4) * dpi);
+
+                auto intSetting = [&](const char* id, int* value, int step, int lowest, int highest, const char* label) {
+                    ImGui::SetNextItemWidth(120 * dpi);
+                    if (ImGui::InputInt(id, value, step, step * 4)) {
+                        *value = (std::clamp)(*value, lowest, highest);
+                        State.Save();
+                    }
                     ImGui::SameLine(0.f, ImGui::GetStyle().ItemInnerSpacing.x);
                     ImGui::AlignTextToFramePadding();
                     ImGui::TextUnformatted(label);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
                     };
-                ToggleButton("Glitch Lobby Search", &State.GlitchLobbySearch);
-                if (!GlitchSearch::StatusLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::StatusLine().c_str());
-                if (!GlitchSearch::TotalsLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::TotalsLine().c_str());
-                if (ImGui::CollapsingHeader("Glitch Lobby Search", ImGuiTreeNodeFlags_DefaultOpen)) {
+
+                ImGui::Text("Farm round (kills)");
+                intSetting("##farmFrames", &State.LevelFarmKillFrames, 25, 1, 20000, "Kill frames");
+                if (IsInLobby() || IsInGame()) {
+                    const int perFrame = GetMessagePackingLimit();
+                    ImGui::TextDisabled("About %d kills (%d per frame in this lobby)", State.LevelFarmKillFrames * perFrame, perFrame);
+                }
+                else ImGui::TextDisabled("The number of kills shows once you are in a lobby");
+                ImGui::Dummy(ImVec2(0, 4) * dpi);
+                ImGui::Text("Drain rounds");
+                intSetting("##farmDrainSeconds", &State.LevelFarmDrainSeconds, 5, 1, 600, "Drain round length (s)");
+                intSetting("##farmMaxRounds", &State.LevelFarmMaxRounds, 1, 1, 99, "Max rounds per lobby");
+                intSetting("##farmLaunchDelay", &State.LevelFarmLaunchDelay, 5, 1, 600, "Auto-start delay (s)");
+
+                if (AnimatedButton("Reset farm settings")) {
+                    State.LevelFarmKillFrames = 925;
+                    State.AutoLevelFarmStartDelay = 0.f;
+                    State.LevelFarmEndDelay = 1.f;
+                    State.LevelFarmDrainSeconds = 30;
+                    State.LevelFarmMaxRounds = 52;
+                    State.LevelFarmLaunchDelay = 15;
+                    State.Save();
+                }
+                ImGui::PopID();
+                ImGui::Unindent(8 * State.dpiScale);
+            }
+            ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
+            {
+                // Glitch Lobby Search: keeps creating lobbies (Lobbies Per Server on each server of the rotation list, then the next server), ends a
+                // game in each and reads the saved level AFTER it: level 1 = glitched lobby (saved), the real level back = normal lobby (left).
+                if (ImGui::CollapsingHeader("Glitch Lobby Search")) {
                     ImGui::Indent(8 * State.dpiScale);
+                    ImGui::PushID("glitchSearch");   // the toggle has the same name as the header
+                    ToggleButton("Glitch Lobby Search", &State.GlitchLobbySearch);
+                    ImGui::PopID();
+                    if (!GlitchSearch::StatusLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::StatusLine().c_str());
+                    if (!GlitchSearch::TotalsLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::TotalsLine().c_str());
                     const float dpi = State.dpiScale;
                     ImGui::Text("Timing");
                     ImGui::Dummy(ImVec2(0, 3) * dpi);
