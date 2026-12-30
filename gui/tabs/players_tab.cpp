@@ -2168,67 +2168,6 @@ namespace PlayersTab {
                             ClipboardHelper_PutClipboardString(selectedPlayer.get_PlayerData()->fields.FriendCode, NULL);
                     }
 
-                    // Notes: why somebody was whitelisted / blacklisted (or anything else worth remembering). Saved by friend code, so the note is
-                    // there again whenever that player is in a lobby; "Saved Notes" lists all of them, also for players who are not here.
-                    ImGui::Dummy(ImVec2(6, 6) * State.dpiScale);
-                    {
-                        const std::string noteFc = convert_from_string(selectedPlayer.get_PlayerData()->fields.FriendCode);
-                        static std::string s_noteFc, s_noteText;
-                        static bool s_noteDirty = false;
-                        if (!noteFc.empty()) {
-                            if (s_noteFc != noteFc) {   // another player is selected: his note is loaded
-                                s_noteFc = noteFc;
-                                auto stored = State.PlayerNotes.find(noteFc);
-                                s_noteText = stored != State.PlayerNotes.end() ? stored->second.Note : std::string();
-                                s_noteDirty = false;
-                            }
-                            const bool noteWhitelisted = std::find(State.WhitelistFriendCodes.begin(), State.WhitelistFriendCodes.end(), noteFc) != State.WhitelistFriendCodes.end();
-                            const bool noteBlacklisted = std::find(State.BlacklistFriendCodes.begin(), State.BlacklistFriendCodes.end(), noteFc) != State.BlacklistFriendCodes.end();
-                            ImGui::Text("Note");
-                            if (noteWhitelisted) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.4f, 1.f, 0.4f, 1.f), "(Whitelisted)"); }
-                            else if (noteBlacklisted) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1.f, 0.4f, 0.4f, 1.f), "(Blacklisted)"); }
-                            if (InputStringMultiline("##PlayerNote", &s_noteText, ImVec2(280, 70) * State.dpiScale)) s_noteDirty = true;
-                            const bool hasStoredNote = State.PlayerNotes.find(noteFc) != State.PlayerNotes.end();
-                            if (AnimatedButton("Save Note")) {
-                                if (s_noteText.empty()) State.PlayerNotes.erase(noteFc);
-                                else State.PlayerNotes[noteFc] = { RemoveHtmlTags(convert_from_string(GetPlayerOutfit(selectedPlayer.get_PlayerData())->fields.PlayerName)), s_noteText };
-                                State.Save();
-                                s_noteDirty = false;
-                            }
-                            if (hasStoredNote) {
-                                ImGui::SameLine();
-                                if (AnimatedButton("Delete Note")) {
-                                    State.PlayerNotes.erase(noteFc);
-                                    s_noteText.clear();
-                                    s_noteDirty = false;
-                                    State.Save();
-                                }
-                            }
-                            if (s_noteDirty) { ImGui::SameLine(); ImGui::TextDisabled("not saved yet"); }
-                        }
-                        if (!State.PlayerNotes.empty() && ImGui::CollapsingHeader(std::format("Saved Notes ({})##PlayerNotes", State.PlayerNotes.size()).c_str())) {
-                            for (auto it = State.PlayerNotes.begin(); it != State.PlayerNotes.end();) {
-                                const std::string fc = it->first;
-                                const bool wl = std::find(State.WhitelistFriendCodes.begin(), State.WhitelistFriendCodes.end(), fc) != State.WhitelistFriendCodes.end();
-                                const bool bl = std::find(State.BlacklistFriendCodes.begin(), State.BlacklistFriendCodes.end(), fc) != State.BlacklistFriendCodes.end();
-                                ImGui::PushID(fc.c_str());
-                                ImGui::Text("%s  [%s]%s", it->second.Name.empty() ? "?" : it->second.Name.c_str(), fc.c_str(), wl ? "  Whitelisted" : (bl ? "  Blacklisted" : ""));
-                                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 270 * State.dpiScale);
-                                ImGui::TextDisabled("%s", it->second.Note.c_str());
-                                ImGui::PopTextWrapPos();
-                                bool removed = false;
-                                if (AnimatedButton("Delete##SavedNote")) {
-                                    it = State.PlayerNotes.erase(it);
-                                    removed = true;
-                                    if (s_noteFc == fc) { s_noteText.clear(); s_noteFc.clear(); s_noteDirty = false; }
-                                    State.Save();
-                                }
-                                ImGui::PopID();
-                                if (!removed) ++it;
-                            }
-                        }
-                    }
-
                     static int reportReason = 0;
                     if (AnimatedButton("Report Player")) {
                         if (IsInGame()) State.rpcQueue.push(new ReportPlayer(selectedPlayer.get_PlayerControl(), (ReportReasons__Enum)reportReason));

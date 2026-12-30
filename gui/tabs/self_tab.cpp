@@ -1352,6 +1352,80 @@ namespace SelfTab {
 
             ImGui::SameLine();
             ImGui::InputFloat("Rotation Angle", &rotateAngle);
+
+            // Player Notes: a note for any friend code, typed in directly rather than tied to whoever is selected in the
+            // Players tab (moved from there). Saved by friend code, so the "Saved Notes" picker below switches between them,
+            // found again whenever that friend code is seen - also used by the Whitelist / Blacklist tags shown per entry.
+            ImGui::Dummy(ImVec2(10, 10) * State.dpiScale);
+            if (ImGui::CollapsingHeader("Player Notes##FcNotesGroup")) {
+                static std::string s_fcnCode, s_fcnText, s_fcnLoaded;
+                static bool s_fcnDirty = false;
+
+                ImGui::SetNextItemWidth(280 * State.dpiScale);
+                InputString("Friend Code##FcNote", &s_fcnCode);
+                ImGui::SameLine();
+                if (AnimatedButton("Add") && !s_fcnCode.empty()) {
+                    if (s_fcnText.empty()) State.PlayerNotes.erase(s_fcnCode);
+                    else {
+                        auto existing = State.PlayerNotes.find(s_fcnCode);
+                        State.PlayerNotes[s_fcnCode] = { existing != State.PlayerNotes.end() ? existing->second.Name : std::string(), s_fcnText };
+                    }
+                    State.Save();
+                    s_fcnDirty = false;
+                }
+
+                if (s_fcnCode != s_fcnLoaded) {   // the code in the box changed: its note (if any) is loaded instead of overwriting it
+                    s_fcnLoaded = s_fcnCode;
+                    auto stored = State.PlayerNotes.find(s_fcnCode);
+                    s_fcnText = stored != State.PlayerNotes.end() ? stored->second.Note : std::string();
+                    s_fcnDirty = false;
+                }
+
+                if (!s_fcnCode.empty()) {
+                    const bool fcnWhitelisted = std::find(State.WhitelistFriendCodes.begin(), State.WhitelistFriendCodes.end(), s_fcnCode) != State.WhitelistFriendCodes.end();
+                    const bool fcnBlacklisted = std::find(State.BlacklistFriendCodes.begin(), State.BlacklistFriendCodes.end(), s_fcnCode) != State.BlacklistFriendCodes.end();
+                    ImGui::Text("Note");
+                    if (fcnWhitelisted) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.4f, 1.f, 0.4f, 1.f), "(Whitelisted)"); }
+                    else if (fcnBlacklisted) { ImGui::SameLine(); ImGui::TextColored(ImVec4(1.f, 0.4f, 0.4f, 1.f), "(Blacklisted)"); }
+                    if (InputStringMultiline("##FcNoteText", &s_fcnText, ImVec2(280, 70) * State.dpiScale)) s_fcnDirty = true;
+                    if (s_fcnDirty) { ImGui::SameLine(); ImGui::TextDisabled("not saved yet"); }
+                }
+
+                // Saved Notes: a picker instead of a growing stack - selecting one switches the editor above to it, same as
+                // picking a Chat Preset does elsewhere, rather than listing every note on screen at once.
+                if (!State.PlayerNotes.empty()) {
+                    std::vector<std::string> fcs, labels;
+                    for (auto& [fcEntry, note] : State.PlayerNotes) {
+                        fcs.push_back(fcEntry);
+                        labels.push_back((note.Name.empty() ? std::string("?") : note.Name) + "  [" + fcEntry + "]");
+                    }
+                    static int s_fcnPick = 0;
+                    s_fcnPick = (std::clamp)(s_fcnPick, 0, (int)fcs.size() - 1);
+                    std::vector<const char*> labelPtrs;
+                    for (auto& l : labels) labelPtrs.push_back(l.c_str());
+                    if (CustomListBoxInt("Saved Notes", &s_fcnPick, labelPtrs, 220.f * State.dpiScale)) s_fcnCode = fcs[s_fcnPick];
+                    ImGui::SameLine();
+                    if (AnimatedButton("Update##FcNotePick") && !s_fcnCode.empty()) {
+                        // replaces the selected entry with whatever is in the editor above, friend code included - so editing
+                        // the code here renames the entry rather than adding a second one next to it
+                        const std::string oldFc = fcs[s_fcnPick];
+                        auto existing = State.PlayerNotes.find(oldFc);
+                        const std::string name = existing != State.PlayerNotes.end() ? existing->second.Name : std::string();
+                        if (oldFc != s_fcnCode) State.PlayerNotes.erase(oldFc);
+                        if (s_fcnText.empty()) State.PlayerNotes.erase(s_fcnCode);
+                        else State.PlayerNotes[s_fcnCode] = { name, s_fcnText };
+                        s_fcnLoaded = s_fcnCode;
+                        s_fcnDirty = false;
+                        State.Save();
+                    }
+                    ImGui::SameLine();
+                    if (AnimatedButton("Delete##FcNotePick")) {
+                        State.PlayerNotes.erase(fcs[s_fcnPick]);
+                        if (s_fcnLoaded == fcs[s_fcnPick]) { s_fcnCode.clear(); s_fcnText.clear(); s_fcnLoaded.clear(); s_fcnDirty = false; }
+                        State.Save();
+                    }
+                }
+            }
         }
         ImGui::EndChild();
         ImGui::EndChild();

@@ -969,10 +969,12 @@ namespace GameTab {
                 ImGui::TextUnformatted(label);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", text);
                 };
+            ImGui::Dummy(ImVec2(0, 2)* State.dpiScale);
             if (ImGui::CollapsingHeader("Auto Level Farm")) {
                 ImGui::Indent(8 * State.dpiScale);
                 const float dpi = State.dpiScale;
                 ImGui::PushID("levelFarm");   // the toggle has the same name as the header
+                ImGui::Dummy(ImVec2(0, 2)* State.dpiScale);
                 if (ToggleButton("Auto Level Farm", &State.AutoLevelFarmActive)) {
                     if (!State.AutoLevelFarmActive)
                         State.AutoLevelFarmPhase = Settings::LevelFarmAutoPhase::Idle;
@@ -988,7 +990,7 @@ namespace GameTab {
                 if (State.AutoLevelFarmActive) {
                     ImGui::Text("%s", FarmStatusLine().c_str());
                 }
-                ImGui::Dummy(ImVec2(0, 4) * dpi);
+                ImGui::Dummy(ImVec2(0, 2) * dpi);
 
                 auto intSetting = [&](const char* id, int* value, int step, int lowest, int highest, const char* label) {
                     ImGui::SetNextItemWidth(120 * dpi);
@@ -1005,10 +1007,8 @@ namespace GameTab {
                 intSetting("##farmFrames", &State.LevelFarmKillFrames, 25, 1, 20000, "Kill frames");
                 if (IsInLobby() || IsInGame()) {
                     const int perFrame = GetMessagePackingLimit();
-                    ImGui::TextDisabled("About %d kills (%d per frame in this lobby)", State.LevelFarmKillFrames * perFrame, perFrame);
                 }
-                else ImGui::TextDisabled("The number of kills shows once you are in a lobby");
-                ImGui::Dummy(ImVec2(0, 4) * dpi);
+                ImGui::Dummy(ImVec2(0, 2) * dpi);
                 ImGui::Text("Drain rounds");
                 intSetting("##farmDrainSeconds", &State.LevelFarmDrainSeconds, 5, 1, 600, "Drain round length (s)");
                 intSetting("##farmMaxRounds", &State.LevelFarmMaxRounds, 1, 1, 99, "Max rounds per lobby");
@@ -1026,13 +1026,14 @@ namespace GameTab {
                 ImGui::PopID();
                 ImGui::Unindent(8 * State.dpiScale);
             }
-            ImGui::Dummy(ImVec2(0, 4) * State.dpiScale);
+            ImGui::Dummy(ImVec2(0, 2) * State.dpiScale);
             {
                 // Glitch Lobby Search: keeps creating lobbies (Lobbies Per Server on each server of the rotation list, then the next server), ends a
                 // game in each and reads the saved level AFTER it: level 1 = glitched lobby (saved), the real level back = normal lobby (left).
                 if (ImGui::CollapsingHeader("Glitch Lobby Search")) {
                     ImGui::Indent(8 * State.dpiScale);
                     ImGui::PushID("glitchSearch");   // the toggle has the same name as the header
+                    ImGui::Dummy(ImVec2(0, 2)* State.dpiScale);
                     ToggleButton("Glitch Lobby Search", &State.GlitchLobbySearch);
                     ImGui::PopID();
                     if (!GlitchSearch::StatusLine().empty()) ImGui::TextWrapped("%s", GlitchSearch::StatusLine().c_str());
