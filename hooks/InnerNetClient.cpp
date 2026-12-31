@@ -3929,6 +3929,19 @@ void dGameManager_RpcEndGame(GameManager* __this, GameOverReason__Enum endReason
     if (State.ShowHookLogs) Log.HookDebug("Hook dGameManager_RpcEndGame executed", false);
     // While Shields runs it decides whether the game may end by itself: not in farm rounds or timed drain rounds (the menu's own end
     // command ends those), yes in a meeting drain round, so the vote that ejects the impostor ends the game the normal way.
+    // Auto Level Farm drain round: alone in it the game's own end check is met as soon as it starts. It is blocked so the round lasts the
+    // Drain round length; the farm's own end (RpcEndGame from the rpc queue) does not go through this hook.
+    const bool farmDrainRound = State.AutoLevelFarmActive
+        && (State.AutoLevelFarmPhase == Settings::LevelFarmAutoPhase::WaitingGameStart
+            || State.AutoLevelFarmPhase == Settings::LevelFarmAutoPhase::QuickEnding);
+    if (!State.PanicMode && IsHost() && farmDrainRound) {
+        static int loggedCycle = -1;   // the game asks every frame: one line per round
+        if (loggedCycle != State.AutoLevelFarmQuickCyclesDone) {
+            loggedCycle = State.AutoLevelFarmQuickCyclesDone;
+            LOG_DEBUG(std::format("Auto Level Farm: the game tried to end by itself (reason {}) during a drain round - blocked", (int)endReason));
+        }
+        return;
+    }
     if (!State.PanicMode && IsHost() &&
         (Shields::IsActive()
             ? !Shields::AllowsGameEnd()
